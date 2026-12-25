@@ -58,6 +58,31 @@ button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); ou
   font: inherit; background: var(--surface); color: var(--ink);
 }
 main { overflow-y: auto; padding: 14px 24px 24px; flex: 1; }
+.view-tabs {
+  display: flex; gap: 6px; padding: 8px 24px 0; background: var(--surface); border-bottom: 1px solid var(--line);
+}
+.view-tabs button {
+  background: transparent; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+  color: var(--muted); padding: 7px 12px;
+}
+.view-tabs button[aria-selected="true"] { color: var(--accent); border-bottom-color: var(--accent); }
+.panel { overflow-y: auto; padding: 14px 24px 24px; flex: 1; display: flex; flex-direction: column; gap: 12px; }
+.hint { margin: 0; font-size: 12.5px; color: var(--muted); }
+.log-box {
+  flex: 1; min-height: 220px; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 12px; padding: 12px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px;
+}
+.msg { padding: 8px 11px; border-radius: 9px; font-size: 13px; max-width: 85%; white-space: pre-wrap; }
+.msg.user { align-self: flex-end; background: var(--soft); color: var(--ink); }
+.msg.assistant { align-self: flex-start; background: var(--paper); border: 1px solid var(--line); }
+.msg.error { align-self: flex-start; background: var(--danger-bg); color: var(--danger); }
+.inline-form { display: flex; gap: 8px; flex-wrap: wrap; }
+.inline-form input { flex: 1; min-width: 150px; padding: 7px 10px; border-radius: 9px; border: 1px solid var(--line); font: inherit; background: var(--surface); }
+.simple-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.simple-item {
+  background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px;
+  display: flex; justify-content: space-between; align-items: center; gap: 12px;
+}
 #cap-list {
   list-style: none; padding: 0; margin: 0;
   display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 12px;

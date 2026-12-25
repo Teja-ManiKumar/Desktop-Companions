@@ -203,4 +203,138 @@ tier0Input.addEventListener("keydown", event => {
   if (event.key === "Enter") document.getElementById("tier0-run").click();
 });
 
+// View tabs
+const VIEW_IDS = ["capabilities", "chat", "memory", "goals"];
+async function showView(name) {
+  for (const v of VIEW_IDS) {
+    document.getElementById(`view-${v}`).hidden = v !== name;
+  }
+  for (const btn of document.querySelectorAll("[data-view]")) {
+    btn.setAttribute("aria-selected", btn.dataset.view === name ? "true" : "false");
+  }
+  if (!state) return;
+  if (name === "memory") {
+    const res = await window.companionSettings.memoryList(state.instanceId, "");
+    renderMemories(res?.items ?? []);
+  } else if (name === "goals") {
+    const res = await window.companionSettings.goalsList(state.instanceId);
+    renderGoals(res?.goals ?? []);
+  }
+}
+
+for (const btn of document.querySelectorAll("[data-view]")) {
+  btn.addEventListener("click", () => showView(btn.dataset.view));
+}
+
+function appendChat(cls, text) {
+  const box = document.getElementById("chat-log");
+  const el = document.createElement("div");
+  el.className = `msg ${cls}`;
+  el.textContent = text;
+  box.appendChild(el);
+  box.scrollTop = box.scrollHeight;
+}
+
+document.getElementById("chat-send").addEventListener("click", async () => {
+  if (!state) return;
+  const input = document.getElementById("chat-input");
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  appendChat("user", text);
+  const res = await window.companionSettings.chat(state.instanceId, text);
+  if (res?.ok) appendChat("assistant", `[Tier ${res.tier}] ${res.reply}`);
+  else appendChat("error", `Unavailable (${res?.reason ?? "error"})`);
+  if (res?.snapshot) render(res.snapshot);
+});
+
+document.getElementById("chat-input").addEventListener("keydown", event => {
+  if (event.key === "Enter") document.getElementById("chat-send").click();
+});
+
+function renderMemories(items) {
+  const list = document.getElementById("mem-list");
+  list.textContent = "";
+  if (!items.length) {
+    const li = document.createElement("li");
+    li.className = "hint";
+    li.textContent = "No saved memories for this character.";
+    list.appendChild(li);
+    return;
+  }
+  for (const item of items) {
+    const li = document.createElement("li");
+    li.className = "simple-item";
+    const text = document.createElement("div");
+    const strong = document.createElement("strong");
+    strong.textContent = `[${item.type}] ${item.key}: `;
+    text.appendChild(strong);
+    text.appendChild(document.createTextNode(item.content));
+    const del = document.createElement("button");
+    del.className = "secondary";
+    del.textContent = "Delete";
+    del.addEventListener("click", async () => {
+      const res = await window.companionSettings.memoryDelete(state.instanceId, item.id);
+      renderMemories(res?.items ?? []);
+    });
+    li.append(text, del);
+    list.appendChild(li);
+  }
+}
+
+document.getElementById("mem-add").addEventListener("click", async () => {
+  if (!state) return;
+  const key = document.getElementById("mem-key").value.trim();
+  const content = document.getElementById("mem-content").value.trim();
+  if (!key || !content) return;
+  const res = await window.companionSettings.memoryAdd(state.instanceId, "semantic", key, content);
+  if (res?.ok) {
+    document.getElementById("mem-key").value = "";
+    document.getElementById("mem-content").value = "";
+    renderMemories(res.items ?? []);
+  } else {
+    noticeEl.hidden = false;
+    noticeEl.className = "error";
+    noticeEl.textContent = `Could not save memory: ${res?.reason ?? "error"}`;
+  }
+});
+
+document.getElementById("mem-export").addEventListener("click", async () => {
+  if (!state) return;
+  const res = await window.companionSettings.memoryExport(state.instanceId);
+  noticeEl.hidden = false;
+  noticeEl.className = "info";
+  noticeEl.textContent = `Exported ${(res?.exported ?? []).length} memory records for ${state.instanceId}.`;
+});
+
+function renderGoals(goals) {
+  const list = document.getElementById("goals-list");
+  list.textContent = "";
+  if (!goals.length) {
+    const li = document.createElement("li");
+    li.className = "hint";
+    li.textContent = "No timers, reminders, or goals for this character.";
+    list.appendChild(li);
+    return;
+  }
+  for (const g of goals) {
+    const li = document.createElement("li");
+    li.className = "simple-item";
+    const info = document.createElement("span");
+    info.textContent = `[${g.status}] ${g.kind}: ${g.title}`;
+    li.appendChild(info);
+    if (["pending", "active", "waiting_event", "paused", "uncertain"].includes(g.status)) {
+      const btn = document.createElement("button");
+      btn.className = "secondary";
+      btn.textContent = "Cancel";
+      btn.addEventListener("click", async () => {
+        const res = await window.companionSettings.goalsCancel(state.instanceId, g.id);
+        renderGoals(res?.goals ?? []);
+      });
+      li.appendChild(btn);
+    }
+    list.appendChild(li);
+  }
+}
+
 window.companionSettings.onState(render);
