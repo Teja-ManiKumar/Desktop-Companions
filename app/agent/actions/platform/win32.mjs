@@ -281,8 +281,8 @@ export function createWin32InputAdapter({
     if (typeof b.getLastInputTick === "function" && lastObservedInputTick !== null) {
       const tick = b.getLastInputTick();
       if (typeof tick === "number" && tick !== lastObservedInputTick) {
-        // Ignore input timestamps occurring right alongside our own last SendInput call.
-        const nearAgent = lastAgentInjectTick !== null && Math.abs(tick - lastAgentInjectTick) <= 1;
+        // Ignore input timestamps occurring inside Windows' ~15.6 ms SendInput timer quantum.
+        const nearAgent = lastAgentInjectTick !== null && tick >= lastAgentInjectTick && (tick - lastAgentInjectTick) <= 25;
         if (!nearAgent) return true;
       }
     }
@@ -367,8 +367,8 @@ export function createWin32InputAdapter({
         lastAgentInjectTick = injectTick;
         if (typeof b.getLastInputTick === "function") {
           const postTick = b.getLastInputTick();
-          // Only advance baseline if input tick matches our own SendInput window.
-          if (typeof postTick === "number" && Math.abs(postTick - injectTick) <= 1) {
+          // Only advance baseline if input tick matches our own SendInput timer quantum.
+          if (typeof postTick === "number" && postTick >= injectTick && (postTick - injectTick) <= 25) {
             lastObservedInputTick = postTick;
           }
         }
