@@ -53,6 +53,12 @@ function redactStringsDeep(value, active = new Set()) {
   if (value === null || typeof value !== "object") {
     return value;
   }
+  if (ArrayBuffer.isView(value) || value instanceof ArrayBuffer) {
+    return `[Binary:${value.byteLength}B]`;
+  }
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
   if (active.has(value)) {
     return "[Circular]";
   }

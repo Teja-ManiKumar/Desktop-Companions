@@ -103,7 +103,11 @@ export function createBus({ maxCount = 200, maxBytes = 2 * 1024 * 1024 } = {}) {
           snapshot.recipient === undefined ||
           entry.recipient === snapshot.recipient
         ) {
-          entry.fn(snapshot);
+          try {
+            entry.fn(snapshot);
+          } catch {
+            // Isolate throwing listener so sibling subscribers still receive the event.
+          }
         }
       }
     }

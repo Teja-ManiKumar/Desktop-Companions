@@ -519,6 +519,11 @@ describe("createResourceGuard (hysteresis)", () => {
     guard.evaluate({ ramUsedPct: 40, cpuPct: 10, batteryPct: 20, onBattery: true });
     const s4 = guard.evaluate({ ramUsedPct: 40, cpuPct: 10, batteryPct: 25, onBattery: true });
     assert.equal(s4.suspendCognitive, false);
+
+    // Unknown onBattery (undefined) keeps prior battery-suspension state instead of clearing!
+    guard.evaluate({ ramUsedPct: 40, cpuPct: 10, batteryPct: 15, onBattery: true });
+    const sUnknown = guard.evaluate({ ramUsedPct: 40, cpuPct: 10, batteryPct: 15, onBattery: undefined });
+    assert.equal(sUnknown.suspendCognitive, true);
   });
 
   it("throttles on high CPU without suspending cognitive model", () => {

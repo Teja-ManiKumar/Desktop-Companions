@@ -1,4 +1,4 @@
-import { createHash, timingSafeEqual } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
@@ -76,7 +76,7 @@ export function encodePackBundle({ id, version, files = [], meta = {} }) {
   return Buffer.from(
     JSON.stringify({
       format: PACK_FORMAT,
-      manifest: { id, version, ...meta },
+      manifest: { ...meta, id, version },
       files: encodedFiles,
     }),
     "utf8",
@@ -109,6 +109,9 @@ export function decodePackBundle(verifiedBytes) {
   for (const file of bundle.files) {
     if (file === null || typeof file !== "object" || typeof file.path !== "string" || typeof file.dataBase64 !== "string") {
       throw new Error("Pack bundle file entry is invalid");
+    }
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(file.dataBase64) || file.dataBase64.length % 4 !== 0) {
+      throw new Error(`Pack entry has invalid base64 payload: "${file.path}"`);
     }
     const data = Buffer.from(file.dataBase64, "base64");
     if (file.sha256 !== undefined && !verifySha256(data, file.sha256)) {
@@ -199,7 +202,7 @@ export function createPackInstaller({
     }
 
     mkdirSync(resolvedBase, { recursive: true });
-    const stageName = `.tmp-${id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const stageName = `.tmp-${id}-${randomUUID()}`;
     const stageDir = path.join(resolvedBase, stageName);
     const packDir = path.join(resolvedBase, `${id}-${version}`);
     verifyArchiveEntryPath(`${id}-${version}`, resolvedBase);
@@ -242,7 +245,7 @@ export function createPackInstaller({
         );
       }
       if (existsSync(packDir)) {
-        backupDir = path.join(resolvedBase, `.tmp-backup-${id}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`);
+        backupDir = path.join(resolvedBase, `.tmp-backup-${id}-${randomUUID()}`);
         renameSync(packDir, backupDir);
       }
       renameSync(stageDir, packDir);

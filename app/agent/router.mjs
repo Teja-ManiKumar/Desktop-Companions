@@ -63,3 +63,12 @@ export function routeIntent(text, aliases = {}) {
 
   return { tier: 2, reason: "needs-reasoning" };
 }
+
+/**
+ * Strips router-only metadata (`kind`) so Tier 0 `done` actions match `validateAction`.
+ */
+export function toContractAction(action) {
+  if (!action || typeof action !== "object" || typeof action.type !== "string") return null;
+  if (action.type === "done") return { type: "done", summary: String(action.summary ?? "") };
+  return action;
+}

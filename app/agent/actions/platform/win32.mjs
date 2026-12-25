@@ -107,6 +107,7 @@ async function createKoffiWin32Backend() {
       if (ev.code === "left") flags = ev.up ? MOUSEEVENTF_LEFTUP : MOUSEEVENTF_LEFTDOWN;
       else if (ev.code === "right") flags = ev.up ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_RIGHTDOWN;
       else if (ev.code === "middle") flags = ev.up ? MOUSEEVENTF_MIDDLEUP : MOUSEEVENTF_MIDDLEDOWN;
+      else throw new Error(`Unsupported mouse button: ${String(ev.code)}`);
       return {
         type: INPUT_MOUSE,
         u: { mi: { dx: 0, dy: 0, mouseData: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 } },
@@ -334,6 +335,11 @@ export function createWin32InputAdapter({
     const b = await ensureBackend();
     if (!b) return { ok: false, reason: "backend-unavailable" };
     if (typeof text !== "string") return { ok: false, reason: "invalid-text" };
+    if (text.length > 4096) return { ok: false, reason: "text-too-long" };
+    // Reject ASCII control chars except newline/tab where explicitly appropriate
+    if (/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/.test(text)) {
+      return { ok: false, reason: "invalid-control-char" };
+    }
 
     // Capture baseline cursor/input tick on entry if caller did not explicitly record it
     if (!lastAgentCursor) {

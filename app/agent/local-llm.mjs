@@ -23,11 +23,11 @@ export function createLocalLlmClient({
     if (!Array.isArray(messages) || messages.length === 0) {
       return { ok: false, reason: "invalid-messages" };
     }
+    if (signal?.aborted) return { ok: false, reason: "cancelled" };
     const ac = new AbortController();
     let timedOut = false;
     const onOuterAbort = () => ac.abort();
     signal?.addEventListener("abort", onOuterAbort, { once: true });
-    if (signal?.aborted) return { ok: false, reason: "cancelled" };
 
     const timer = setTimeout(() => {
       timedOut = true;

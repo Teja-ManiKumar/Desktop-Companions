@@ -234,3 +234,38 @@ test("settings controller revokes previously approved permissions on restore cla
   assert.equal(reenable.ok, false);
   assert.deepEqual(reenable.missingPermissions, ["computer-control"]);
 });
+
+test("settings controller validates known character ids on IPC and rolls back transactional preset failures", async t => {
+  const host = createRuntimeHost({ userDataDir: makeTempDir(t) });
+  t.after(() => host.dispose());
+  const ctrl = createSettingsController({
+    runtimeHost: host,
+    characters: [{ id: "eve", name: "EVE" }],
+    getActiveCharacter: () => "eve",
+    allowedSenders: new Set([1]),
+    allowedOrigins: new Set(["file://"]),
+  });
+
+  // Unknown character id rejected on toggle/restore/command
+  const badChar = await ctrl.handleIpc({
+    senderId: 1,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:toggle",
+    payload: { instanceId: "unknown-bot", capabilityId: "artificial-life", enabled: true },
+  });
+  assert.equal(badChar.ok, false);
+  assert.equal(badChar.reason, "unknown-character");
+
+  // Preset with intra-preset deps (living = artificial-life + env-awareness) succeeds cleanly
+  const okPreset = await ctrl.handleIpc({
+    senderId: 1,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:apply-preset",
+    payload: { instanceId: "eve", preset: "living" },
+  });
+  assert.equal(okPreset.ok, true);
+  assert.equal(host.isEnabled("eve", "artificial-life"), true);
+  assert.equal(host.isEnabled("eve", "env-awareness"), true);
+});

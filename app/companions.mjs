@@ -112,7 +112,9 @@ function ensureGoalsStore() {
     goalsStore = createGoalStore(path.join(app.getPath("userData"), "goals.sqlite"));
     goalsStore.resumeAfterRestart(activeModel());
     goalsTimer = setInterval(() => {
-      try { tier0Runner?.tickDue(activeModel()); } catch {}
+      try {
+        for (const id of installed) tier0Runner?.tickDue(id);
+      } catch {}
     }, 1000);
     if (typeof goalsTimer.unref === "function") goalsTimer.unref();
   }
@@ -663,9 +665,10 @@ async function start() {
     onCompanionAction: (instanceId, act) => {
       if (instanceId !== activeModel()) return;
       if (act.kind === "stop") { action = null; tick(); return; }
+      if (!preferences.visible || !actorReady || drag || menuOpen) return;
       if (act.kind === "lifecycle") {
         const motion = (characters.get(preferences.category) ?? manifest).animations;
-        if (act.state === "sleeping" && Object.hasOwn(motion, "sleep_enter")) playAction("sleep_enter");
+        if (act.state === "sleeping" && !action && preferences.mode !== "sit" && Object.hasOwn(motion, "sleep_enter")) playAction("sleep_enter");
         else if (act.state === "waking" && Object.hasOwn(motion, "wake")) playAction("wake");
         return;
       }

@@ -223,10 +223,16 @@ export function createSettingsController({
         return { ok: true, snapshot: getSnapshot(payload?.instanceId) };
 
       case "settings:select-character":
+        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+          return { ok: false, reason: "unknown-character" };
+        }
         return { ok: true, snapshot: getSnapshot(payload.instanceId) };
 
       case "settings:toggle": {
         const { instanceId, capabilityId, enabled, approvedPermissions = [] } = payload;
+        if (charIds.size > 0 && !charIds.has(instanceId)) {
+          return { ok: false, reason: "unknown-character" };
+        }
         teardownStatus = enabled ? "starting" : "stopping";
         const res = await runtimeHost.toggleCapability(instanceId, capabilityId, enabled, {
           approvedPermissions,
@@ -255,15 +261,25 @@ export function createSettingsController({
 
       case "settings:apply-preset": {
         const { instanceId, preset, approvedPermissions = [] } = payload;
+        if (charIds.size > 0 && !charIds.has(instanceId)) {
+          return { ok: false, reason: "unknown-character" };
+        }
         if (preset === "classic") {
           return restoreClassic(instanceId);
         }
-        // Only apply requested preset capabilities explicitly without silently granting missing perms.
+        // Check preset requirements with intra-preset dependencies treated as assumed enabled.
         const targets = PRESETS[preset];
+        const assumed = new Set(targets);
         const missing = [];
         for (const capId of targets) {
-          const checkCap = runtimeHost.manager.resolveEnable(instanceId, capId, approvedPermissions);
-          if (!checkCap.ok) missing.push({ capId, ...checkCap });
+          const reg = DEFAULT_REGISTRY[capId];
+          const supported = reg.platforms.includes(process.platform);
+          const installed = reg.installStatus !== "not-installed";
+          const missingDeps = reg.dependencies.filter(dep => !assumed.has(dep) && !runtimeHost.isEnabled(instanceId, dep));
+          const missingPerms = reg.permissions.filter(p => !approvedPermissions.includes(p));
+          if (!supported || !installed || missingDeps.length > 0 || missingPerms.length > 0) {
+            missing.push({ capId, supported, installed, missingDeps, missingPerms });
+          }
         }
         if (missing.length > 0) {
           lastNotice = {
@@ -272,9 +288,18 @@ export function createSettingsController({
           };
           return { ok: false, reason: "preset-requirements-unmet", missing, snapshot: getSnapshot(instanceId) };
         }
+        const newlyEnabled = [];
         for (const capId of targets) {
           if (!runtimeHost.isEnabled(instanceId, capId)) {
-            await runtimeHost.toggleCapability(instanceId, capId, true, { approvedPermissions });
+            const res = await runtimeHost.toggleCapability(instanceId, capId, true, { approvedPermissions });
+            if (!res.ok) {
+              for (const prev of newlyEnabled.reverse()) {
+                try { await runtimeHost.toggleCapability(instanceId, prev, false); } catch {}
+              }
+              lastNotice = { kind: "error", message: `Preset "${preset}" rolled back after ${capId} failed.` };
+              return { ok: false, reason: "preset-enable-failed", failedCapability: capId, snapshot: getSnapshot(instanceId) };
+            }
+            newlyEnabled.push(capId);
           }
         }
         emergencyStopped = false;
@@ -288,12 +313,18 @@ export function createSettingsController({
       }
 
       case "settings:restore-classic":
+        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+          return { ok: false, reason: "unknown-character" };
+        }
         return restoreClassic(payload.instanceId);
 
       case "settings:emergency-stop":
         return triggerEmergencyStop(payload?.reason ?? "user-button");
 
       case "settings:command": {
+        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+          return { ok: false, reason: "unknown-character" };
+        }
         const handler = onTier0Command ?? ((id, text) => runtimeHost.runDeterministicCommand(id, text));
         const res = await handler(payload.instanceId, payload.text);
         lastNotice = {

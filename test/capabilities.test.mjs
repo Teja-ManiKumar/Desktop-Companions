@@ -834,4 +834,29 @@ test("pack installer fails closed without verifySignature, validates manifest id
     bytes: arrManifestBundle,
     signature: "ok",
   }), /object/i);
+
+  // Meta cannot override protected id/version; invalid base64 rejected strictly
+  const metaOverrideBundle = encodePackBundle({
+    id: "local-model",
+    version: "1.0.0",
+    meta: { id: "evil-id", version: "9.9.9", note: "ok" },
+    files: [{ path: "a.bin", data: Buffer.from("x") }],
+  });
+  const parsedMeta = JSON.parse(metaOverrideBundle.toString("utf8"));
+  assert.equal(parsedMeta.manifest.id, "local-model");
+  assert.equal(parsedMeta.manifest.version, "1.0.0");
+  assert.equal(parsedMeta.manifest.note, "ok");
+
+  const badB64Bundle = Buffer.from(JSON.stringify({
+    format: "dc-pack-v1",
+    manifest: { id: "local-model", version: "1.0.0" },
+    files: [{ path: "a.bin", dataBase64: "!!!not-base64!!!" }],
+  }));
+  await assert.rejects(() => installer.installPack({
+    id: "local-model",
+    version: "1.0.0",
+    expectedSha256: createHash("sha256").update(badB64Bundle).digest("hex"),
+    bytes: badB64Bundle,
+    signature: "ok",
+  }), /base64/i);
 });

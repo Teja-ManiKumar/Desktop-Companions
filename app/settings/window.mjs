@@ -25,7 +25,7 @@ export function createSettingsWindow({ icon, controller, getActiveCharacter }) {
   for (const channel of CHANNELS) {
     ipcMain.handle(channel, async (event, payload) => {
       const senderId = event.sender?.id;
-      const isMainFrame = event.senderFrame === window?.webContents?.mainFrame;
+      const isMainFrame = Boolean(window && !window.isDestroyed() && event.senderFrame && event.senderFrame === window.webContents.mainFrame);
       const frameUrl = event.senderFrame?.url ?? "";
       const result = await controller.handleIpc({
         senderId,

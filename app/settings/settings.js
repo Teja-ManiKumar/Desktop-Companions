@@ -144,11 +144,13 @@ document.getElementById("perm-cancel").addEventListener("click", () => {
 });
 
 document.getElementById("perm-approve").addEventListener("click", async () => {
-  const cap = pendingToggle;
+  const pending = pendingToggle;
   pendingToggle = null;
   permDialog.close();
-  if (!cap || !state) return;
-  const res = await window.companionSettings.toggle(state.instanceId, cap.id, true, cap.permissions);
+  if (!pending || !state) return;
+  const res = pending.preset
+    ? await window.companionSettings.applyPreset(state.instanceId, pending.preset, pending.permissions)
+    : await window.companionSettings.toggle(state.instanceId, pending.id, true, pending.permissions);
   if (res?.snapshot) render(res.snapshot);
 });
 
@@ -166,7 +168,24 @@ document.getElementById("emergency-stop").addEventListener("click", async () => 
 for (const btn of document.querySelectorAll("[data-preset]")) {
   btn.addEventListener("click", async () => {
     if (!state) return;
-    const res = await window.companionSettings.applyPreset(state.instanceId, btn.dataset.preset, []);
+    const preset = btn.dataset.preset;
+    const res = await window.companionSettings.applyPreset(state.instanceId, preset, []);
+    if (!res?.ok && res?.reason === "preset-requirements-unmet" && Array.isArray(res.missing)) {
+      const needed = [...new Set(res.missing.flatMap(m => m.missingPerms || []))];
+      const blocking = res.missing.filter(m => !m.supported || !m.installed);
+      if (needed.length > 0 && blocking.length === 0) {
+        pendingToggle = { preset, permissions: needed };
+        permTitle.textContent = `Approve permissions for "${preset}" preset`;
+        permList.textContent = "";
+        for (const p of needed) {
+          const li = document.createElement("li");
+          li.textContent = p;
+          permList.appendChild(li);
+        }
+        permDialog.showModal();
+        return;
+      }
+    }
     if (res?.snapshot) render(res.snapshot);
   });
 }

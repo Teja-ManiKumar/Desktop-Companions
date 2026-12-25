@@ -166,4 +166,11 @@ test("win32 security regressions: rejects partial expectedTarget, fails closed o
   assert.equal(kbRes.ok, false);
   assert.equal(kbRes.reason, "physical-user-override");
   assert.equal(kbRes.charsTyped, 1);
+
+  // Control characters and oversized text rejected cleanly before SendInput
+  const fakeCtrl = makeFakeBackend();
+  const aCtrl = createWin32InputAdapter({ platform: "win32", backend: fakeCtrl.backend });
+  assert.equal((await aCtrl.typeText("bad\u0007bell", { expectedTarget: { hwnd: 10, pid: 1234, processName: "notepad.exe" } })).reason, "invalid-control-char");
+  assert.equal((await aCtrl.typeText("a".repeat(5000), { expectedTarget: { hwnd: 10, pid: 1234, processName: "notepad.exe" } })).reason, "text-too-long");
+  assert.equal(fakeCtrl.sent.length, 0);
 });

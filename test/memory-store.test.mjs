@@ -1076,3 +1076,16 @@ test("regression: saveRoutine works when destructured and computeDecayedConfiden
     TypeError,
   );
 });
+
+test("preserves Uint8Array metadata marker safely without corrupting binary provenance", t => {
+  const store = createMemoryStore(":memory:");
+  t.after(() => store.close());
+  const rec = store.put("eve-1", {
+    companionInstanceId: "eve-1",
+    type: "semantic",
+    key: "bin-prov",
+    content: "sample",
+    provenance: { source: "user", digest: new Uint8Array([1, 2, 3, 4]) },
+  });
+  assert.equal(rec.provenance.digest, "[Binary:4B]");
+});

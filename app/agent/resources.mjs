@@ -38,9 +38,9 @@ export function createResourceGuard({
       }
     }
 
-    if (onBattery !== true) {
+    if (onBattery === false) {
       batterySuspended = false;
-    } else if (typeof batteryPct === "number" && Number.isFinite(batteryPct)) {
+    } else if (onBattery === true && typeof batteryPct === "number" && Number.isFinite(batteryPct)) {
       if (!batterySuspended && batteryPct <= lowBatteryPct) {
         batterySuspended = true;
       } else if (batterySuspended && batteryPct >= resumeBatteryPct) {
