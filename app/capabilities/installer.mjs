@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync }
 import path from "node:path";
 
 const SAFE_SEGMENT = /^[a-zA-Z0-9._-]+$/;
+const PACK_FORMAT = "dc-pack-v1";
 
 function assertSafeIdentifier(value, label) {
   if (typeof value !== "string" || value.length === 0 || value.includes("..") || !SAFE_SEGMENT.test(value)) {
@@ -49,7 +50,86 @@ export function verifySha256(bytesOrBuffer, expectedHex) {
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-export function createPackInstaller({ baseDir, verifySignature = () => false } = {}) {
+/**
+ * Encodes a self-contained `dc-pack-v1` archive buffer whose extracted entries
+ * are bound directly to the hashed and signed archive bytes.
+ */
+export function encodePackBundle({ id, version, files = [], meta = {} }) {
+  assertSafeIdentifier(id, "id");
+  assertSafeIdentifier(version, "version");
+  const encodedFiles = files.map(file => {
+    const raw = file.data ?? file.bytes ?? file.content ?? Buffer.alloc(0);
+    const buffer = Buffer.isBuffer(raw) ? raw : Buffer.from(raw);
+    return {
+      path: file.path,
+      dataBase64: buffer.toString("base64"),
+      sha256: createHash("sha256").update(buffer).digest("hex"),
+    };
+  });
+  return Buffer.from(
+    JSON.stringify({
+      format: PACK_FORMAT,
+      manifest: { id, version, ...meta },
+      files: encodedFiles,
+    }),
+    "utf8",
+  );
+}
+
+/**
+ * Extracts entries strictly from already-verified `dc-pack-v1` archive bytes.
+ */
+export function decodePackBundle(verifiedBytes) {
+  let bundle;
+  try {
+    bundle = JSON.parse(verifiedBytes.toString("utf8"));
+  } catch {
+    throw new Error("Pack archive bytes are not a valid dc-pack-v1 bundle");
+  }
+  if (bundle === null || typeof bundle !== "object" || Array.isArray(bundle)) {
+    throw new Error("Pack archive bundle must be an object");
+  }
+  if (bundle.format !== PACK_FORMAT) {
+    throw new Error(`Unsupported pack archive format: "${String(bundle.format)}"`);
+  }
+  if (bundle.manifest === null || typeof bundle.manifest !== "object" || Array.isArray(bundle.manifest)) {
+    throw new Error("Pack bundle manifest must be an object");
+  }
+  if (!Array.isArray(bundle.files)) {
+    throw new Error("Pack bundle files must be an array");
+  }
+  const entries = [];
+  for (const file of bundle.files) {
+    if (file === null || typeof file !== "object" || typeof file.path !== "string" || typeof file.dataBase64 !== "string") {
+      throw new Error("Pack bundle file entry is invalid");
+    }
+    const data = Buffer.from(file.dataBase64, "base64");
+    if (file.sha256 !== undefined && !verifySha256(data, file.sha256)) {
+      throw new Error(`Pack entry SHA-256 verification failed: "${file.path}"`);
+    }
+    entries.push({ path: file.path, data });
+  }
+  return { manifest: bundle.manifest, entries };
+}
+
+function toImmutableBuffer(input) {
+  if (typeof input === "string") {
+    return Buffer.from(input, "utf8");
+  }
+  if (Buffer.isBuffer(input)) {
+    return Buffer.from(input);
+  }
+  if (ArrayBuffer.isView(input)) {
+    return Buffer.from(input.buffer, input.byteOffset, input.byteLength).subarray();
+  }
+  return null;
+}
+
+export function createPackInstaller({
+  baseDir,
+  verifySignature = () => false,
+  extractEntries = decodePackBundle,
+} = {}) {
   const resolvedBase = path.resolve(baseDir);
 
   function recoverIncompleteInstalls() {
@@ -66,19 +146,49 @@ export function createPackInstaller({ baseDir, verifySignature = () => false } =
     return removed;
   }
 
-  async function installPack({ id, version, expectedVersion, expectedSha256, bytes, entries = [], signature }) {
+  async function installPack(request) {
+    const { id, version, expectedVersion, expectedSha256, bytes, signature } = request ?? {};
     assertSafeIdentifier(id, "id");
     assertSafeIdentifier(version, "version");
 
+    if (request && Object.hasOwn(request, "entries") && request.entries !== undefined) {
+      throw new Error("Pack entries must be derived from verified archive bytes, not supplied separately");
+    }
     if (expectedVersion !== undefined && expectedVersion !== version) {
       throw new Error(`Pack version mismatch: expected "${expectedVersion}", got "${version}"`);
     }
-    if (bytes === undefined || bytes === null || !verifySha256(bytes, expectedSha256)) {
+    // Snapshot bytes once before hashing, signature verification, and extraction to prevent TOCTOU mutation.
+    const rawCopy = toImmutableBuffer(bytes);
+    if (rawCopy === null) {
       throw new Error("Pack SHA-256 verification failed");
     }
-    const signatureOk = await verifySignature({ id, version, expectedSha256, bytes, signature });
+    const verifiedBytes = Buffer.allocUnsafe(rawCopy.length);
+    rawCopy.copy(verifiedBytes);
+
+    if (!verifySha256(verifiedBytes, expectedSha256)) {
+      throw new Error("Pack SHA-256 verification failed");
+    }
+    const signatureOk = await verifySignature({ id, version, expectedSha256, bytes: Buffer.from(verifiedBytes), signature });
     if (!signatureOk) {
       throw new Error("Pack signature verification failed");
+    }
+
+    const extracted = await extractEntries(verifiedBytes);
+    const extractedEntries = Array.isArray(extracted) ? extracted : extracted?.entries;
+    const bundleManifest = Array.isArray(extracted) ? undefined : extracted?.manifest;
+    if (!Array.isArray(extractedEntries)) {
+      throw new Error("Archive extractor must return entries derived from verified bytes");
+    }
+    if (bundleManifest !== undefined) {
+      if (bundleManifest === null || typeof bundleManifest !== "object" || Array.isArray(bundleManifest)) {
+        throw new Error("Pack manifest.json must be a JSON object");
+      }
+      if (bundleManifest.id !== id) {
+        throw new Error(`Pack manifest id mismatch: expected "${id}", got "${bundleManifest.id}"`);
+      }
+      if (bundleManifest.version !== version) {
+        throw new Error(`Pack manifest version mismatch: expected "${version}", got "${bundleManifest.version}"`);
+      }
     }
 
     mkdirSync(resolvedBase, { recursive: true });
@@ -90,7 +200,7 @@ export function createPackInstaller({ baseDir, verifySignature = () => false } =
     const validatedEntries = [];
     let hasManifest = false;
 
-    for (const entry of entries) {
+    for (const entry of extractedEntries) {
       const targetPath = verifyArchiveEntryPath(entry.path, stageDir);
       const data = entry.data ?? entry.bytes ?? entry.content ?? Buffer.alloc(0);
       const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { routeIntent } from "../app/agent/router.mjs";
 import { createVerifier } from "../app/agent/verifier.mjs";
 import { createScheduler } from "../app/agent/scheduler.mjs";
-import { createCoordinator } from "../app/agent/coordinator.mjs";
+import { createCoordinator, createCoordinatorPair } from "../app/agent/coordinator.mjs";
 import { createResourceGuard } from "../app/agent/resources.mjs";
 
 describe("routeIntent (Tier 0 router)", () => {
@@ -328,9 +328,9 @@ describe("createScheduler (budgeted perception-action scheduler)", () => {
 });
 
 describe("createCoordinator (input lease + shared brain queue)", () => {
-  it("grants exclusive lease, denies 2nd companion, rejects wrong leaseId", () => {
+  it("grants exclusive lease, denies 2nd companion, rejects wrong leaseId, and requires trusted supervisor to confirm stop", () => {
     let now = 1000;
-    const coord = createCoordinator({ clock: () => now });
+    const { coordinator: coord, supervisor } = createCoordinatorPair({ clock: () => now });
 
     const first = coord.acquireInputLock("fox", { ttlMs: 5000 });
     assert.equal(first.ok, true);
@@ -349,23 +349,35 @@ describe("createCoordinator (input lease + shared brain queue)", () => {
     assert.equal(coord.releaseInputLock("fox", "wrong-id").ok, false);
     assert.equal(coord.activeOwner().instanceId, "fox");
 
-    assert.equal(coord.releaseInputLock("fox", first.leaseId, { confirmedStopped: true }).ok, true);
+    // Untrusted owning instance claiming confirmedStopped: true MUST NOT release the lease!
+    const selfRelease = coord.releaseInputLock("fox", first.leaseId, { confirmedStopped: true });
+    assert.equal(selfRelease.ok, false);
+    assert.equal(selfRelease.quarantined, true);
+    assert.equal(selfRelease.reason, "untrusted-stop-confirmation");
+    assert.equal(coord.activeOwner().instanceId, "fox");
+
+    // Trusted supervisor confirms execution has stopped -> clears quarantine and releases.
+    assert.equal(supervisor.clearQuarantine("fox").ok, true);
     assert.equal(coord.activeOwner(), null);
 
-    // After release, cat can acquire
+    // After release, cat can acquire; trusted supervisor.confirmStopped releases cleanly.
     const catLease = coord.acquireInputLock("cat", { ttlMs: 5000 });
     assert.equal(catLease.ok, true);
+    assert.equal(supervisor.confirmStopped("cat", "wrong-id").ok, false);
+    assert.equal(supervisor.confirmStopped("cat", catLease.leaseId).ok, true);
+    assert.equal(coord.activeOwner(), null);
   });
 
-  it("quarantines lease when !confirmedStopped and blocks expiry/handover until clearQuarantine", () => {
+  it("quarantines lease when !confirmedStopped or untrusted caller and blocks expiry/handover until trusted supervisor clears", () => {
     let now = 1000;
-    const coord = createCoordinator({ clock: () => now });
+    const { coordinator: coord, supervisor } = createCoordinatorPair({ clock: () => now });
 
     const lease = coord.acquireInputLock("fox", { ttlMs: 1000 });
     assert.equal(lease.ok, true);
 
     const releaseRes = coord.releaseInputLock("fox", lease.leaseId, { confirmedStopped: false });
     assert.equal(releaseRes.ok, false);
+    assert.equal(releaseRes.quarantined, true);
 
     // Advance far past TTL — quarantined lease must NOT auto-clear!
     now = 999_999;
@@ -375,15 +387,30 @@ describe("createCoordinator (input lease + shared brain queue)", () => {
     assert.equal(blocked.ok, false);
     assert.equal(blocked.owner, "fox");
     assert.equal(blocked.reason, "lease-held");
+    assert.equal(blocked.quarantined, true);
 
-    // Wrong instance cannot clear quarantine
+    // Neither wrong instance NOR owning instance can clear quarantine via coordinator!
     assert.equal(coord.clearQuarantine("cat").ok, false);
+    assert.equal(coord.clearQuarantine("fox").ok, false);
+    assert.equal(coord.clearQuarantine("fox").reason, "untrusted-supervisor");
     assert.equal(coord.acquireInputLock("cat").ok, false);
 
-    // Owning instance clears quarantine -> handover unlocked
-    assert.equal(coord.clearQuarantine("fox").ok, true);
+    // Wrong instance fails even via supervisor; owning instance succeeds via trusted supervisor.
+    assert.equal(supervisor.clearQuarantine("cat").ok, false);
+    assert.equal(supervisor.clearQuarantine("fox").ok, true);
     assert.equal(coord.activeOwner(), null);
     assert.equal(coord.acquireInputLock("cat").ok, true);
+  });
+
+  it("createCoordinator() without a supervisorToken fails closed on self-confirmed release and clearQuarantine", () => {
+    const coord = createCoordinator();
+    const lease = coord.acquireInputLock("fox", { ttlMs: 1000 });
+    assert.equal(lease.ok, true);
+    const res = coord.releaseInputLock("fox", lease.leaseId, { confirmedStopped: true });
+    assert.equal(res.ok, false);
+    assert.equal(res.quarantined, true);
+    assert.equal(coord.clearQuarantine("fox").ok, false);
+    assert.equal(coord.activeOwner().instanceId, "fox");
   });
 
   it("auto-clears expired non-quarantined lease", () => {

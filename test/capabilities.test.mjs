@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { CAPABILITY_IDS, DEFAULT_REGISTRY, validateRegistryGraph } from "../app/capabilities/registry.mjs";
 import { PRESETS } from "../app/capabilities/presets.mjs";
 import { createProfileStore } from "../app/capabilities/profiles.mjs";
-import { createPackInstaller, verifyArchiveEntryPath, verifySha256 } from "../app/capabilities/installer.mjs";
+import { createPackInstaller, encodePackBundle, verifyArchiveEntryPath, verifySha256 } from "../app/capabilities/installer.mjs";
 import { createCapabilityManager } from "../app/capabilities/manager.mjs";
 
 function makeInstalledRegistry(overrides = {}) {
@@ -354,10 +354,14 @@ test("pack installer enforces sha256, zip-slip defense, signature, version match
   assert.throws(() => verifyArchiveEntryPath("bad\0name.txt", baseDir));
   assert.doesNotThrow(() => verifyArchiveEntryPath("weights/model.bin", baseDir));
 
-  const payload = Buffer.from("pack-binary-data");
-  const goodHash = createHash("sha256").update(payload).digest("hex");
-  assert.equal(verifySha256(payload, goodHash), true);
-  assert.equal(verifySha256(payload, "0".repeat(64)), false);
+  const bundleBytes = encodePackBundle({
+    id: "local-model",
+    version: "1.0.0",
+    files: [{ path: "weights/model.bin", data: Buffer.from("pack-binary-data") }],
+  });
+  const goodHash = createHash("sha256").update(bundleBytes).digest("hex");
+  assert.equal(verifySha256(bundleBytes, goodHash), true);
+  assert.equal(verifySha256(bundleBytes, "0".repeat(64)), false);
 
   const staleTmp = path.join(baseDir, ".tmp-local-model-123");
   mkdirSync(staleTmp, { recursive: true });
@@ -372,48 +376,95 @@ test("pack installer enforces sha256, zip-slip defense, signature, version match
   assert.deepEqual(recovered, [".tmp-local-model-123"]);
   assert.equal(existsSync(staleTmp), false);
 
+  // Bad hash rejected
   await assert.rejects(() => installer.installPack({
     id: "local-model",
     version: "1.0.0",
     expectedSha256: "0".repeat(64),
-    bytes: payload,
-    entries: [{ path: "model.bin", data: payload }],
+    bytes: bundleBytes,
     signature: "valid-sig",
   }));
 
+  // Caller-supplied entries MUST be rejected (cannot bypass verified archive bytes)
   await assert.rejects(() => installer.installPack({
     id: "local-model",
     version: "1.0.0",
     expectedSha256: goodHash,
-    bytes: payload,
-    entries: [{ path: "../escape.bin", data: payload }],
+    bytes: bundleBytes,
+    entries: [{ path: "weights/evil.bin", data: Buffer.from("spoofed") }],
+    signature: "valid-sig",
+  }), /derived from verified archive bytes/i);
+
+  // Zip-slip inside verified bytes rejected
+  const slipBytes = encodePackBundle({
+    id: "local-model",
+    version: "1.0.0",
+    files: [{ path: "../escape.bin", data: Buffer.from("x") }],
+  });
+  await assert.rejects(() => installer.installPack({
+    id: "local-model",
+    version: "1.0.0",
+    expectedSha256: createHash("sha256").update(slipBytes).digest("hex"),
+    bytes: slipBytes,
     signature: "valid-sig",
   }));
 
+  // Bad signature rejected
   await assert.rejects(() => installer.installPack({
     id: "local-model",
     version: "1.0.0",
     expectedSha256: goodHash,
-    bytes: payload,
-    entries: [{ path: "model.bin", data: payload }],
+    bytes: bundleBytes,
     signature: "bad-sig",
   }));
 
+  // Version mismatch inside verified bytes rejected
+  const wrongVerBytes = encodePackBundle({
+    id: "local-model",
+    version: "2.0.0",
+    files: [{ path: "weights/model.bin", data: Buffer.from("x") }],
+  });
   await assert.rejects(() => installer.installPack({
     id: "local-model",
     version: "1.0.0",
-    expectedSha256: goodHash,
-    bytes: payload,
-    entries: [{ path: "manifest.json", data: Buffer.from(JSON.stringify({ id: "local-model", version: "2.0.0" })) }],
+    expectedSha256: createHash("sha256").update(wrongVerBytes).digest("hex"),
+    bytes: wrongVerBytes,
     signature: "valid-sig",
   }));
 
-  const installed = await installer.installPack({
+  // Per-file sha256 tampering inside bundle rejected
+  const tamperedFileBytes = Buffer.from(JSON.stringify({
+    format: "dc-pack-v1",
+    manifest: { id: "local-model", version: "1.0.0" },
+    files: [{
+      path: "weights/model.bin",
+      dataBase64: Buffer.from("tampered").toString("base64"),
+      sha256: createHash("sha256").update(Buffer.from("original")).digest("hex"),
+    }],
+  }));
+  await assert.rejects(() => installer.installPack({
+    id: "local-model",
+    version: "1.0.0",
+    expectedSha256: createHash("sha256").update(tamperedFileBytes).digest("hex"),
+    bytes: tamperedFileBytes,
+    signature: "valid-sig",
+  }), /sha-256/i);
+
+  // TOCTOU caller buffer mutation during async verifySignature must NOT corrupt installed files
+  const mutable = new Uint8Array(bundleBytes);
+  const toctouInstaller = createPackInstaller({
+    baseDir,
+    verifySignature: async ({ bytes, signature }) => {
+      // Mutate caller's original buffer after copy was hashed
+      mutable.fill(0x41);
+      return signature === "valid-sig" && !bytes.equals(mutable);
+    },
+  });
+  const installed = await toctouInstaller.installPack({
     id: "local-model",
     version: "1.0.0",
     expectedSha256: goodHash,
-    bytes: payload,
-    entries: [{ path: "weights/model.bin", data: payload }],
+    bytes: mutable,
     signature: "valid-sig",
   });
   assert.equal(installed.ok, true);
@@ -701,7 +752,11 @@ test("onRevokeControl fails closed into quarantine on empty object or non-true c
 test("pack installer fails closed without verifySignature, validates manifest id/case/type, and guards verifySha256", async t => {
   const baseDir = mkdtempSync(path.join(os.tmpdir(), "dc-pack-sec-"));
   t.after(() => rmSync(baseDir, { recursive: true, force: true }));
-  const payload = Buffer.from("signed-pack");
+  const payload = encodePackBundle({
+    id: "local-model",
+    version: "1.0.0",
+    files: [{ path: "model.bin", data: Buffer.from("signed-pack") }],
+  });
   const goodHash = createHash("sha256").update(payload).digest("hex");
 
   assert.equal(verifySha256(null, goodHash), false);
@@ -714,7 +769,6 @@ test("pack installer fails closed without verifySignature, validates manifest id
     version: "1.0.0",
     expectedSha256: goodHash,
     bytes: payload,
-    entries: [{ path: "model.bin", data: payload }],
   }), /signature/i);
 
   const installer = createPackInstaller({
@@ -723,41 +777,57 @@ test("pack installer fails closed without verifySignature, validates manifest id
   });
 
   // Relative ./manifest.json with mismatched id
+  const badIdBundle = encodePackBundle({
+    id: "local-model",
+    version: "1.0.0",
+    files: [{ path: "./manifest.json", data: Buffer.from(JSON.stringify({ id: "wrong-id", version: "1.0.0" })) }],
+  });
   await assert.rejects(() => installer.installPack({
     id: "local-model",
     version: "1.0.0",
-    expectedSha256: goodHash,
-    bytes: payload,
-    entries: [{ path: "./manifest.json", data: Buffer.from(JSON.stringify({ id: "wrong-id", version: "1.0.0" })) }],
+    expectedSha256: createHash("sha256").update(badIdBundle).digest("hex"),
+    bytes: badIdBundle,
     signature: "ok",
   }), /id/i);
 
   // Uppercase MANIFEST.JSON with mismatched version
+  const badVerBundle = encodePackBundle({
+    id: "local-model",
+    version: "1.0.0",
+    files: [{ path: "MANIFEST.JSON", data: Buffer.from(JSON.stringify({ id: "local-model", version: "9.9.9" })) }],
+  });
   await assert.rejects(() => installer.installPack({
     id: "local-model",
     version: "1.0.0",
-    expectedSha256: goodHash,
-    bytes: payload,
-    entries: [{ path: "MANIFEST.JSON", data: Buffer.from(JSON.stringify({ id: "local-model", version: "9.9.9" })) }],
+    expectedSha256: createHash("sha256").update(badVerBundle).digest("hex"),
+    bytes: badVerBundle,
     signature: "ok",
   }), /version/i);
 
   // Non-object manifest JSON
+  const nullManifestBundle = encodePackBundle({
+    id: "local-model",
+    version: "1.0.0",
+    files: [{ path: "manifest.json", data: Buffer.from("null") }],
+  });
   await assert.rejects(() => installer.installPack({
     id: "local-model",
     version: "1.0.0",
-    expectedSha256: goodHash,
-    bytes: payload,
-    entries: [{ path: "manifest.json", data: Buffer.from("null") }],
+    expectedSha256: createHash("sha256").update(nullManifestBundle).digest("hex"),
+    bytes: nullManifestBundle,
     signature: "ok",
   }), /object/i);
 
+  const arrManifestBundle = encodePackBundle({
+    id: "local-model",
+    version: "1.0.0",
+    files: [{ path: "manifest.json", data: Buffer.from("[]") }],
+  });
   await assert.rejects(() => installer.installPack({
     id: "local-model",
     version: "1.0.0",
-    expectedSha256: goodHash,
-    bytes: payload,
-    entries: [{ path: "manifest.json", data: Buffer.from("[]") }],
+    expectedSha256: createHash("sha256").update(arrManifestBundle).digest("hex"),
+    bytes: arrManifestBundle,
     signature: "ok",
   }), /object/i);
 });

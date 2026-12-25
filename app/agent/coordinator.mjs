@@ -4,13 +4,23 @@ function isNonEmptyString(value) {
   return typeof value === "string" && value.trim().length > 0;
 }
 
-export function createCoordinator({ clock = () => Date.now() } = {}) {
+/**
+ * Creates a fail-closed coordinator paired with a separate trusted supervisor
+ * capability. Companions receive only `coordinator`, which cannot self-confirm
+ * execution stop or clear a quarantined input lease.
+ */
+export function createCoordinatorPair({ clock = () => Date.now(), supervisorToken } = {}) {
   if (typeof clock !== "function") {
     throw new TypeError("clock must be a function");
   }
+  const secretToken = typeof supervisorToken === "symbol" ? supervisorToken : Symbol("coordinator.supervisor");
 
   let lease = null;
   let brainQueueTail = Promise.resolve();
+
+  function isTrusted(token) {
+    return typeof token === "symbol" && token === secretToken;
+  }
 
   function clearIfExpired() {
     if (lease && !lease.quarantined && clock() >= lease.expiresAt) {
@@ -63,14 +73,19 @@ export function createCoordinator({ clock = () => Date.now() } = {}) {
     return { ok: true, expiresAt: lease.expiresAt };
   }
 
-  function releaseInputLock(instanceId, leaseId, { confirmedStopped = true } = {}) {
+  function releaseInputLock(instanceId, leaseId, options = {}) {
     clearIfExpired();
     if (!lease || lease.instanceId !== instanceId || lease.leaseId !== leaseId) {
       return { ok: false };
     }
-    if (!confirmedStopped) {
+    const { confirmedStopped = false, supervisorToken: callerToken } = options ?? {};
+    if (confirmedStopped !== true) {
       lease.quarantined = true;
-      return { ok: false, quarantined: true };
+      return { ok: false, quarantined: true, reason: "stop-unconfirmed" };
+    }
+    if (!isTrusted(callerToken)) {
+      lease.quarantined = true;
+      return { ok: false, quarantined: true, reason: "untrusted-stop-confirmation" };
     }
 
     lease = null;
@@ -86,10 +101,15 @@ export function createCoordinator({ clock = () => Date.now() } = {}) {
       instanceId: lease.instanceId,
       leaseId: lease.leaseId,
       expiresAt: lease.expiresAt,
+      ...(lease.quarantined ? { quarantined: true } : {}),
     };
   }
 
-  function clearQuarantine(instanceId) {
+  function clearQuarantine(instanceId, options = {}) {
+    const callerToken = typeof options === "symbol" ? options : options?.supervisorToken;
+    if (!isTrusted(callerToken)) {
+      return { ok: false, reason: "untrusted-supervisor" };
+    }
     if (!lease || !lease.quarantined || lease.instanceId !== instanceId) {
       return { ok: false };
     }
@@ -113,7 +133,7 @@ export function createCoordinator({ clock = () => Date.now() } = {}) {
     return result;
   }
 
-  return {
+  const coordinator = {
     acquireInputLock,
     renewInputLock,
     releaseInputLock,
@@ -121,4 +141,28 @@ export function createCoordinator({ clock = () => Date.now() } = {}) {
     clearQuarantine,
     runSharedBrain,
   };
+
+  const supervisor = {
+    confirmStopped(instanceId, leaseId) {
+      return releaseInputLock(instanceId, leaseId, {
+        confirmedStopped: true,
+        supervisorToken: secretToken,
+      });
+    },
+    clearQuarantine(instanceId) {
+      return clearQuarantine(instanceId, { supervisorToken: secretToken });
+    },
+    activeOwner,
+  };
+
+  return { coordinator, supervisor };
+}
+
+/**
+ * Convenience wrapper returning only the fail-closed coordinator face.
+ * Unless the caller explicitly supplies a Symbol `supervisorToken`, no caller
+ * holding only this object can confirm stop or clear quarantine.
+ */
+export function createCoordinator(options = {}) {
+  return createCoordinatorPair(options).coordinator;
 }
