@@ -32,7 +32,12 @@ function render(snapshot) {
     btn.setAttribute("aria-selected", ch.id === snapshot.instanceId ? "true" : "false");
     btn.addEventListener("click", async () => {
       const res = await window.companionSettings.selectCharacter(ch.id);
-      if (res?.snapshot) render(res.snapshot);
+      if (res?.snapshot) {
+        render(res.snapshot);
+        document.getElementById("chat-log").textContent = "";
+        const activeView = document.querySelector("[data-view][aria-selected='true']")?.dataset?.view;
+        if (activeView === "memory" || activeView === "goals") void showView(activeView);
+      }
     });
     charTabs.appendChild(btn);
   }
@@ -302,9 +307,22 @@ document.getElementById("mem-add").addEventListener("click", async () => {
 document.getElementById("mem-export").addEventListener("click", async () => {
   if (!state) return;
   const res = await window.companionSettings.memoryExport(state.instanceId);
+  if (!res?.ok) {
+    noticeEl.hidden = false;
+    noticeEl.className = "error";
+    noticeEl.textContent = `Export failed: ${res?.reason ?? "error"}`;
+    return;
+  }
+  const blob = new Blob([JSON.stringify(res.exported ?? [], null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `memories-${state.instanceId}.json`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
   noticeEl.hidden = false;
   noticeEl.className = "info";
-  noticeEl.textContent = `Exported ${(res?.exported ?? []).length} memory records for ${state.instanceId}.`;
+  noticeEl.textContent = `Downloaded ${(res.exported ?? []).length} memory records for ${state.instanceId}.`;
 });
 
 function renderGoals(goals) {

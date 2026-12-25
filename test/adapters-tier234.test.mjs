@@ -126,4 +126,25 @@ test("MEG adapter enforces Guide mode, never widens scope, and handles missing M
   });
   assert.equal(ok.ok, true);
   assert.equal(received.length, 1);
+
+  // Final review #1: unknown mode rejected; omitted requestedScope when parent restricts MUST fail closed!
+  assert.equal((await meg.delegate({ executionMode: "typo", task: "x" })).reason, "invalid-execution-mode");
+  assert.equal((await meg.delegate({ executionMode: "drive", task: "x", parentScope: { allowedApps: ["code"] }, requestedScope: {} })).reason, "scope-escalation-blocked");
+
+  // Final review #2: browser DOM blocks unallowlisted ops, case variants, and post-redirect unapproved origins
+  const b2 = createBrowserDomBackend({
+    allowedOrigins: ["https://docs.example"],
+    driver: {
+      readDom: async () => ({ url: "https://evil.example/redirected", title: "x", text: "ok" }),
+      interact: async () => ({ ok: true }),
+    },
+  });
+  assert.equal((await b2.readPage("https://docs.example/start")).reason, "origin-not-approved");
+  assert.equal((await b2.perform({ kind: "eval", url: "https://docs.example/a" })).reason, "disallowed-browser-op");
+  assert.equal((await b2.perform({ kind: "Submit", url: "https://docs.example/a" })).reason, "confirmation-required");
+
+  // Final review #3: open_app emits `target` matching contracts.mjs
+  const openMapped = validateModelProposal('{"type":"open_app","args":{"app":"notepad"}}', { allowlistedApps: ["notepad"] });
+  assert.equal(openMapped.action.target, "notepad");
+  assert.equal(openMapped.action.app, undefined);
 });

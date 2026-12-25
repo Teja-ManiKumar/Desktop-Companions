@@ -78,6 +78,9 @@ export function validateObservationBinding(binding, { now = Date.now(), maxAgeMs
   if (!binding || !binding.observationId) {
     return { ok: false, reason: "missing-observation-binding" };
   }
+  if (!Number.isFinite(binding.ts) || !Number.isFinite(now) || !Number.isFinite(maxAgeMs) || maxAgeMs < 0) {
+    return { ok: false, reason: "invalid-observation-timestamp" };
+  }
   if (now - binding.ts > maxAgeMs || now < binding.ts) {
     return { ok: false, reason: "stale-observation" };
   }
@@ -88,6 +91,9 @@ export function validateObservationBinding(binding, { now = Date.now(), maxAgeMs
     }
     const a = binding.window.bounds;
     const b = currentWindow.bounds;
+    if (Boolean(a) !== Boolean(b)) {
+      return { ok: false, reason: "window-geometry-changed" };
+    }
     if (a && b && (a.x !== b.x || a.y !== b.y || a.width !== b.width || a.height !== b.height)) {
       return { ok: false, reason: "window-geometry-changed" };
     }

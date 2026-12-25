@@ -122,11 +122,13 @@ function ensureMemoryStore() {
 function ensureGoalsStore() {
   if (!goalsStore) {
     goalsStore = createGoalStore(path.join(app.getPath("userData"), "goals.sqlite"));
-    goalsStore.resumeAfterRestart(activeModel());
+    for (const id of installed) {
+      try { goalsStore.resumeAfterRestart(id); } catch {}
+    }
     goalsTimer = setInterval(() => {
-      try {
-        for (const id of installed) tier0Runner?.tickDue(id);
-      } catch {}
+      for (const id of installed) {
+        try { tier0Runner?.tickDue(id); } catch {}
+      }
     }, 1000);
     if (typeof goalsTimer.unref === "function") goalsTimer.unref();
   }
@@ -665,6 +667,10 @@ async function start() {
     },
   });
   runtimeHost.setActiveCharacter(activeModel());
+  // Only re-open persisted goals on startup if the user actually created goals previously (Classic stays zero-overhead).
+  if (existsSync(path.join(app.getPath("userData"), "goals.sqlite"))) {
+    ensureGoalsStore();
+  }
   tier0Runner = createDeterministicRunner({
     getGoalsStore: () => ensureGoalsStore(),
     allowedApps: {},

@@ -269,3 +269,59 @@ test("settings controller validates known character ids on IPC and rolls back tr
   assert.equal(host.isEnabled("eve", "artificial-life"), true);
   assert.equal(host.isEnabled("eve", "env-awareness"), true);
 });
+
+test("settings controller validates memory types, catches store throws cleanly, and validates prefs schema", async t => {
+  const host = createRuntimeHost({ userDataDir: makeTempDir(t) });
+  t.after(() => host.dispose());
+  await host.toggleCapability("eve", "memory", true);
+  const ctrl = createSettingsController({
+    runtimeHost: host,
+    characters: [{ id: "eve", name: "EVE" }],
+    getActiveCharacter: () => "eve",
+    allowedSenders: new Set([1]),
+    allowedOrigins: new Set(["file://"]),
+    memoryApi: {
+      list: () => [],
+      add: () => { throw new Error("bad-input"); },
+      remove: () => { throw new Error("ownership-denied"); },
+      exportAll: () => [],
+    },
+    goalsApi: {
+      list: () => [],
+      cancel: () => { throw new Error("goal-not-found"); },
+    },
+  });
+
+  // Invalid memory type rejected cleanly
+  const badType = await ctrl.handleIpc({
+    senderId: 1, frameUrl: "file:///app/settings/index.html", isMainFrame: true,
+    channel: "settings:memory-add",
+    payload: { instanceId: "eve", type: "invalid_type", key: "k", content: "v" },
+  });
+  assert.equal(badType.ok, false);
+
+  // Store throws caught and returned as { ok: false, reason }
+  const delFail = await ctrl.handleIpc({
+    senderId: 1, frameUrl: "file:///app/settings/index.html", isMainFrame: true,
+    channel: "settings:memory-delete",
+    payload: { instanceId: "eve", id: "missing" },
+  });
+  assert.equal(delFail.ok, false);
+  assert.equal(delFail.reason, "ownership-denied");
+
+  const cancelFail = await ctrl.handleIpc({
+    senderId: 1, frameUrl: "file:///app/settings/index.html", isMainFrame: true,
+    channel: "settings:goals-cancel",
+    payload: { instanceId: "eve", id: "missing" },
+  });
+  assert.equal(cancelFail.ok, false);
+  assert.equal(cancelFail.reason, "goal-not-found");
+
+  // Unknown preference key rejected
+  const badPref = await ctrl.handleIpc({
+    senderId: 1, frameUrl: "file:///app/settings/index.html", isMainFrame: true,
+    channel: "settings:set-preferences",
+    payload: { instanceId: "eve", prefs: { evilKey: true } },
+  });
+  assert.equal(badPref.ok, false);
+});

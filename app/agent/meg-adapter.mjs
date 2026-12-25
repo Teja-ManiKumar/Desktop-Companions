@@ -1,8 +1,8 @@
 function isSubset(requested, parent) {
-  if (!requested) return true;
-  if (!Array.isArray(requested)) return false;
   if (parent === "*") return true;
-  if (!Array.isArray(parent)) return false;
+  if (!Array.isArray(parent)) return true;
+  // Final review #1: fail closed when parent restricts scope and child omits/nulls it.
+  if (!Array.isArray(requested)) return false;
   const allowed = new Set(parent.map(x => String(x).toLowerCase()));
   return requested.every(item => allowed.has(String(item).toLowerCase()));
 }
@@ -40,6 +40,9 @@ export function createMegAdapter({
     if (executionMode === "dry-run") {
       return { ok: true, simulated: true, task };
     }
+    if (executionMode !== "drive") {
+      return { ok: false, reason: "invalid-execution-mode" };
+    }
     if (
       !isSubset(requestedScope.allowedApps, parentScope.allowedApps) ||
       !isSubset(requestedScope.allowedActions, parentScope.allowedActions)
@@ -53,7 +56,7 @@ export function createMegAdapter({
     try {
       onProgress({ state: "delegating", task });
       const res = await invoke({ task, scope: requestedScope, signal, onProgress });
-      return { ok: Boolean(res?.ok), ...res };
+      return { ...res, ok: Boolean(res?.ok) };
     } catch (err) {
       return { ok: false, reason: err?.message ?? String(err) };
     }

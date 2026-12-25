@@ -1,6 +1,24 @@
 import { createIpcGuard } from "../safety/ipc-guard.mjs";
 import { CAPABILITY_IDS, DEFAULT_REGISTRY } from "../capabilities/registry.mjs";
 import { PRESETS } from "../capabilities/presets.mjs";
+import { MEMORY_TYPES } from "../memory/schemas.mjs";
+
+const ALLOWED_PREF_KEYS = new Set(["executionMode", "quietHours", "voiceEngine"]);
+const VALID_EXEC_MODES = new Set(["dry-run", "guide", "drive"]);
+
+function isValidPrefs(p) {
+  if (!isPlainObj(p)) return false;
+  for (const key of Object.keys(p)) {
+    if (!ALLOWED_PREF_KEYS.has(key)) return false;
+  }
+  if (p.executionMode !== undefined && !VALID_EXEC_MODES.has(p.executionMode)) return false;
+  if (p.voiceEngine !== undefined && !["sapi", "piper", "none"].includes(p.voiceEngine)) return false;
+  if (p.quietHours !== undefined) {
+    const q = p.quietHours;
+    if (!isPlainObj(q) || typeof q.enabled !== "boolean" || !Number.isInteger(q.start) || !Number.isInteger(q.end)) return false;
+  }
+  return true;
+}
 
 // Known measured local pack sizes on disk (bytes). Null means unmeasured / external.
 export const ESTIMATED_DOWNLOAD_BYTES = Object.freeze({
@@ -133,14 +151,14 @@ export function createSettingsController({
         isPlainObj(p) && typeof p.instanceId === "string" && p.instanceId.length > 0 &&
         typeof p.key === "string" && p.key.trim().length > 0 && p.key.length <= 120 &&
         typeof p.content === "string" && p.content.trim().length > 0 && p.content.length <= 2000 &&
-        (p.type === undefined || typeof p.type === "string")
+        (p.type === undefined || (typeof p.type === "string" && MEMORY_TYPES.includes(p.type)))
           ? { ok: true }
           : { ok: false, error: "invalid-memory-add" },
     },
     "settings:memory-delete": {
       validate: p =>
         isPlainObj(p) && typeof p.instanceId === "string" && p.instanceId.length > 0 &&
-        typeof p.id === "string" && p.id.length > 0
+        typeof p.id === "string" && p.id.length > 0 && p.id.length <= 128
           ? { ok: true }
           : { ok: false, error: "invalid-memory-delete" },
     },
@@ -159,14 +177,14 @@ export function createSettingsController({
     "settings:goals-cancel": {
       validate: p =>
         isPlainObj(p) && typeof p.instanceId === "string" && p.instanceId.length > 0 &&
-        typeof p.id === "string" && p.id.length > 0
+        typeof p.id === "string" && p.id.length > 0 && p.id.length <= 128
           ? { ok: true }
           : { ok: false, error: "invalid-goals-cancel" },
     },
     "settings:set-preferences": {
       validate: p =>
         isPlainObj(p) && typeof p.instanceId === "string" && p.instanceId.length > 0 &&
-        isPlainObj(p.prefs)
+        isValidPrefs(p.prefs)
           ? { ok: true }
           : { ok: false, error: "invalid-prefs-payload" },
     },
@@ -423,8 +441,12 @@ export function createSettingsController({
           return { ok: false, reason: "memory-disabled", snapshot: getSnapshot(payload.instanceId) };
         }
         if (!memoryApi) return { ok: false, reason: "memory-unavailable", snapshot: getSnapshot(payload.instanceId) };
-        const record = memoryApi.add(payload.instanceId, { type: payload.type || "semantic", key: payload.key, content: payload.content });
-        return { ok: true, record, items: memoryApi.list(payload.instanceId, ""), snapshot: getSnapshot(payload.instanceId) };
+        try {
+          const record = memoryApi.add(payload.instanceId, { type: payload.type || "semantic", key: payload.key, content: payload.content });
+          return { ok: true, record, items: memoryApi.list(payload.instanceId, ""), snapshot: getSnapshot(payload.instanceId) };
+        } catch (err) {
+          return { ok: false, reason: err?.message ?? String(err), snapshot: getSnapshot(payload.instanceId) };
+        }
       }
 
       case "settings:memory-delete": {
@@ -432,23 +454,35 @@ export function createSettingsController({
           return { ok: false, reason: "unknown-character" };
         }
         if (!memoryApi) return { ok: false, reason: "memory-unavailable", snapshot: getSnapshot(payload.instanceId) };
-        const removed = memoryApi.remove(payload.instanceId, payload.id);
-        return { ok: true, removed, items: memoryApi.list(payload.instanceId, ""), snapshot: getSnapshot(payload.instanceId) };
+        try {
+          const removed = memoryApi.remove(payload.instanceId, payload.id);
+          return { ok: true, removed, items: memoryApi.list(payload.instanceId, ""), snapshot: getSnapshot(payload.instanceId) };
+        } catch (err) {
+          return { ok: false, reason: err?.message ?? String(err), snapshot: getSnapshot(payload.instanceId) };
+        }
       }
 
       case "settings:memory-export": {
         if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
-        const exported = memoryApi ? memoryApi.exportAll(payload.instanceId) : [];
-        return { ok: true, exported, snapshot: getSnapshot(payload.instanceId) };
+        try {
+          const exported = memoryApi ? memoryApi.exportAll(payload.instanceId) : [];
+          return { ok: true, exported, snapshot: getSnapshot(payload.instanceId) };
+        } catch (err) {
+          return { ok: false, reason: err?.message ?? String(err), snapshot: getSnapshot(payload.instanceId) };
+        }
       }
 
       case "settings:goals-list": {
         if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
-        return { ok: true, goals: goalsApi ? goalsApi.list(payload.instanceId) : [], snapshot: getSnapshot(payload.instanceId) };
+        try {
+          return { ok: true, goals: goalsApi ? goalsApi.list(payload.instanceId) : [], snapshot: getSnapshot(payload.instanceId) };
+        } catch (err) {
+          return { ok: false, reason: err?.message ?? String(err), goals: [], snapshot: getSnapshot(payload.instanceId) };
+        }
       }
 
       case "settings:goals-cancel": {
@@ -456,8 +490,12 @@ export function createSettingsController({
           return { ok: false, reason: "unknown-character" };
         }
         if (!goalsApi) return { ok: false, reason: "goals-unavailable", snapshot: getSnapshot(payload.instanceId) };
-        const canceled = goalsApi.cancel(payload.instanceId, payload.id);
-        return { ok: true, canceled, goals: goalsApi.list(payload.instanceId), snapshot: getSnapshot(payload.instanceId) };
+        try {
+          const canceled = goalsApi.cancel(payload.instanceId, payload.id);
+          return { ok: true, canceled, goals: goalsApi.list(payload.instanceId), snapshot: getSnapshot(payload.instanceId) };
+        } catch (err) {
+          return { ok: false, reason: err?.message ?? String(err), snapshot: getSnapshot(payload.instanceId) };
+        }
       }
 
       case "settings:set-preferences": {

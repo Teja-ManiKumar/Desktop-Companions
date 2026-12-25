@@ -33,11 +33,11 @@ export function validateModelProposal(rawText, { allowlistedApps = [] } = {}) {
     return { ok: true, refused: true, action: { type, reason: String(args.reason ?? "Action refused by safety policy.") } };
   }
   if (type === "open_app") {
-    const appName = String(args.app ?? "").trim().toLowerCase();
+    const appName = String(args.app ?? args.target ?? "").trim().toLowerCase();
     if (!appName) return { ok: false, reason: "missing-app-name" };
     const allowed = new Set(allowlistedApps.map(a => String(a).trim().toLowerCase()));
-    if (!allowed.has(appName)) return { ok: false, reason: "app-not-allowlisted", app: appName };
-    return { ok: true, action: { type, app: appName }, requiresConfirmation: false };
+    if (!allowed.has(appName)) return { ok: false, reason: "app-not-allowlisted", target: appName };
+    return { ok: true, action: { type, target: appName }, requiresConfirmation: false };
   }
   if (type === "click" || type === "scroll") {
     if (typeof args.x !== "number" || !Number.isFinite(args.x) || typeof args.y !== "number" || !Number.isFinite(args.y)) {
