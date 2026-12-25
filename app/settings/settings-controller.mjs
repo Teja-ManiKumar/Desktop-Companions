@@ -162,33 +162,54 @@ export function createSettingsController({
     };
   }
 
-  async function restoreClassic(instanceId) {
-    teardownStatus = "stopping";
+  async function revokeAndDisableAllFor(instanceId) {
+    const errors = [];
+    const permsToRevoke = new Set();
     for (const capId of CAPABILITY_IDS) {
       if (runtimeHost.isEnabled(instanceId, capId)) {
-        await runtimeHost.toggleCapability(instanceId, capId, false);
+        for (const p of DEFAULT_REGISTRY[capId].permissions) permsToRevoke.add(p);
+        try {
+          const res = await runtimeHost.toggleCapability(instanceId, capId, false);
+          if (res && res.ok === false) errors.push(`${capId}: ${res.reason ?? res.error ?? "stop-failed"}`);
+        } catch (err) {
+          errors.push(`${capId}: ${err?.message ?? String(err)}`);
+        }
       }
     }
-    teardownStatus = "idle";
-    lastNotice = { kind: "info", message: `Restored Classic mode for ${instanceId}.` };
-    return { ok: true, snapshot: getSnapshot(instanceId) };
+    for (const perm of permsToRevoke) {
+      try {
+        await runtimeHost.manager.revokePermission(instanceId, perm);
+      } catch (err) {
+        errors.push(`revoke:${perm}: ${err?.message ?? String(err)}`);
+      }
+    }
+    return errors;
+  }
+
+  async function restoreClassic(instanceId) {
+    teardownStatus = "stopping";
+    const errors = await revokeAndDisableAllFor(instanceId);
+    teardownStatus = errors.length > 0 ? "error" : "idle";
+    lastNotice = errors.length > 0
+      ? { kind: "error", message: `Restore Classic encountered teardown errors: ${errors.join("; ")}` }
+      : { kind: "info", message: `Restored Classic mode for ${instanceId} (permissions revoked).` };
+    return { ok: errors.length === 0, ...(errors.length > 0 ? { errors } : {}), snapshot: getSnapshot(instanceId) };
   }
 
   async function triggerEmergencyStop(reason = "user-request") {
     emergencyStopped = true;
     teardownStatus = "emergency-stopping";
+    const errors = [];
     const allIds = new Set([getActiveCharacter(), ...characters.map(c => c.id)]);
     for (const id of allIds) {
-      for (const capId of CAPABILITY_IDS) {
-        if (runtimeHost.isEnabled(id, capId)) {
-          try { await runtimeHost.toggleCapability(id, capId, false); } catch {}
-        }
-      }
+      errors.push(...(await revokeAndDisableAllFor(id)));
     }
-    try { await onEmergencyStop(reason); } catch {}
-    teardownStatus = "stopped";
-    lastNotice = { kind: "warning", message: `Emergency stop triggered (${reason}). All optional capabilities halted.` };
-    return { ok: true, snapshot: getSnapshot(getActiveCharacter()) };
+    try { await onEmergencyStop(reason); } catch (err) { errors.push(`hook: ${err?.message ?? String(err)}`); }
+    teardownStatus = errors.length > 0 ? "error" : "stopped";
+    lastNotice = errors.length > 0
+      ? { kind: "error", message: `Emergency stop (${reason}) completed with errors: ${errors.join("; ")}` }
+      : { kind: "warning", message: `Emergency stop triggered (${reason}). All capabilities halted and permissions revoked.` };
+    return { ok: errors.length === 0, ...(errors.length > 0 ? { errors } : {}), snapshot: getSnapshot(getActiveCharacter()) };
   }
 
   async function handleIpc({ senderId, frameUrl, isMainFrame, channel, payload } = {}) {
@@ -206,9 +227,6 @@ export function createSettingsController({
 
       case "settings:toggle": {
         const { instanceId, capabilityId, enabled, approvedPermissions = [] } = payload;
-        if (enabled && emergencyStopped) {
-          emergencyStopped = false;
-        }
         teardownStatus = enabled ? "starting" : "stopping";
         const res = await runtimeHost.toggleCapability(instanceId, capabilityId, enabled, {
           approvedPermissions,
@@ -224,6 +242,9 @@ export function createSettingsController({
                 : String(res.reason || res.error || "Could not update capability"),
           };
           return { ...res, snapshot: getSnapshot(instanceId) };
+        }
+        if (enabled && emergencyStopped) {
+          emergencyStopped = false;
         }
         lastNotice = {
           kind: "info",
@@ -251,12 +272,12 @@ export function createSettingsController({
           };
           return { ok: false, reason: "preset-requirements-unmet", missing, snapshot: getSnapshot(instanceId) };
         }
-        emergencyStopped = false;
         for (const capId of targets) {
           if (!runtimeHost.isEnabled(instanceId, capId)) {
             await runtimeHost.toggleCapability(instanceId, capId, true, { approvedPermissions });
           }
         }
+        emergencyStopped = false;
         for (const capId of CAPABILITY_IDS) {
           if (!targets.includes(capId) && runtimeHost.isEnabled(instanceId, capId)) {
             await runtimeHost.toggleCapability(instanceId, capId, false);

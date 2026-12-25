@@ -336,6 +336,9 @@ describe("createCoordinator (input lease + shared brain queue)", () => {
     assert.equal(first.ok, true);
     assert.equal(first.expiresAt, 6000);
     assert.ok(first.leaseId);
+    // Security #6: coordinator.activeOwner() must NOT leak leaseId to untrusted companions!
+    assert.equal(coord.activeOwner().leaseId, undefined);
+    assert.equal(supervisor.activeOwner().leaseId, first.leaseId);
 
     const second = coord.acquireInputLock("cat", { ttlMs: 5000 });
     assert.equal(second.ok, false);

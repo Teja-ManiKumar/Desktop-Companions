@@ -352,6 +352,10 @@ test("pack installer enforces sha256, zip-slip defense, signature, version match
   assert.throws(() => verifyArchiveEntryPath("/etc/passwd", baseDir));
   assert.throws(() => verifyArchiveEntryPath("C:\\Windows\\System32\\x.dll", baseDir));
   assert.throws(() => verifyArchiveEntryPath("bad\0name.txt", baseDir));
+  assert.throws(() => verifyArchiveEntryPath("manifest.json.", baseDir));
+  assert.throws(() => verifyArchiveEntryPath("manifest.json ", baseDir));
+  assert.throws(() => verifyArchiveEntryPath("file.txt:ads", baseDir));
+  assert.throws(() => verifyArchiveEntryPath("CON.txt", baseDir));
   assert.doesNotThrow(() => verifyArchiveEntryPath("weights/model.bin", baseDir));
 
   const bundleBytes = encodePackBundle({

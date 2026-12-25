@@ -41,6 +41,7 @@ export function createVoiceWorker({
   let backend = null;
   let warmPromise = null;
   let lastError = null;
+  let generation = 0;
 
   async function warm() {
     if (backend && state === "ready") return { ok: true, state };
@@ -50,20 +51,30 @@ export function createVoiceWorker({
       lastError = "no-voice-backend-configured";
       return { ok: false, reason: lastError };
     }
+    const myGen = ++generation;
     state = "warming";
     warmPromise = (async () => {
       try {
-        backend = await spawnBackend({ sttModel, ttsVoice });
+        const spawned = await spawnBackend({ sttModel, ttsVoice });
+        // Security #9: dispose late-resolving worker if dispose() raced with warm().
+        if (myGen !== generation) {
+          try { await spawned?.dispose?.(); } catch {}
+          return { ok: false, reason: "disposed" };
+        }
+        backend = spawned;
         state = "ready";
         lastError = null;
         return { ok: true, state, sttModel, ttsVoice };
       } catch (err) {
+        if (myGen !== generation) {
+          return { ok: false, reason: "disposed" };
+        }
         backend = null;
         state = "error";
         lastError = err?.message ?? String(err);
         return { ok: false, reason: lastError };
       } finally {
-        warmPromise = null;
+        if (myGen === generation) warmPromise = null;
       }
     })();
     return warmPromise;
@@ -92,6 +103,8 @@ export function createVoiceWorker({
   }
 
   async function dispose() {
+    generation += 1;
+    warmPromise = null;
     const active = backend;
     backend = null;
     state = "stopping";

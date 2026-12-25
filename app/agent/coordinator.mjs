@@ -97,6 +97,19 @@ export function createCoordinatorPair({ clock = () => Date.now(), supervisorToke
     if (!lease) {
       return null;
     }
+    // Security #6: omit leaseId from untrusted coordinator view so peers cannot force-quarantine or renew.
+    return {
+      instanceId: lease.instanceId,
+      expiresAt: lease.expiresAt,
+      ...(lease.quarantined ? { quarantined: true } : {}),
+    };
+  }
+
+  function supervisorActiveOwner() {
+    clearIfExpired();
+    if (!lease) {
+      return null;
+    }
     return {
       instanceId: lease.instanceId,
       leaseId: lease.leaseId,
@@ -152,7 +165,7 @@ export function createCoordinatorPair({ clock = () => Date.now(), supervisorToke
     clearQuarantine(instanceId) {
       return clearQuarantine(instanceId, { supervisorToken: secretToken });
     },
-    activeOwner,
+    activeOwner: supervisorActiveOwner,
   };
 
   return { coordinator, supervisor };

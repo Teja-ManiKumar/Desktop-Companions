@@ -188,4 +188,49 @@ test("settings controller emergency stop halts active capabilities across all ch
   assert.equal(host.isEnabled("eve", "artificial-life"), false);
   assert.equal(host.isEnabled("wall-e", "env-awareness"), false);
   assert.equal(ctrl.getSnapshot("eve").emergencyStopped, true);
+
+  // Security #7: failed toggle must NOT clear emergencyStopped!
+  const badToggle = await ctrl.handleIpc({
+    senderId: 1,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:toggle",
+    payload: { instanceId: "eve", capabilityId: "wake-word", enabled: true, approvedPermissions: [] },
+  });
+  assert.equal(badToggle.ok, false);
+  assert.equal(ctrl.getSnapshot("eve").emergencyStopped, true);
+});
+
+test("settings controller revokes previously approved permissions on restore classic and emergency stop", async t => {
+  const host = createRuntimeHost({ userDataDir: makeTempDir(t) });
+  t.after(() => host.dispose());
+  const ctrl = createSettingsController({
+    runtimeHost: host,
+    characters: [{ id: "eve", name: "EVE" }],
+    getActiveCharacter: () => "eve",
+    allowedSenders: new Set([1]),
+    allowedOrigins: new Set(["file://"]),
+  });
+
+  const enabled = await ctrl.handleIpc({
+    senderId: 1,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:toggle",
+    payload: { instanceId: "eve", capabilityId: "computer-control", enabled: true, approvedPermissions: ["computer-control"] },
+  });
+  assert.equal(enabled.ok, true);
+
+  await ctrl.restoreClassic("eve");
+
+  // Re-enabling without fresh permission approval MUST fail closed!
+  const reenable = await ctrl.handleIpc({
+    senderId: 1,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:toggle",
+    payload: { instanceId: "eve", capabilityId: "computer-control", enabled: true, approvedPermissions: [] },
+  });
+  assert.equal(reenable.ok, false);
+  assert.deepEqual(reenable.missingPermissions, ["computer-control"]);
 });

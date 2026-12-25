@@ -51,23 +51,39 @@ async function createKoffiWin32Backend() {
     TokenIsElevated: "uint32",
   });
 
+  const LASTINPUTINFO = koffi.struct("DC_LASTINPUTINFO", {
+    cbSize: "uint32",
+    dwTime: "uint32",
+  });
+  const TOKEN_MANDATORY_LABEL = koffi.struct("DC_TOKEN_MANDATORY_LABEL", {
+    Sid: "void *",
+    Attributes: "uint32",
+  });
+
   const SendInput = user32.func("uint32 __stdcall SendInput(uint32 cInputs, _In_ DC_INPUT *pInputs, int cbSize)");
   const GetCursorPos = user32.func("bool __stdcall GetCursorPos(_Out_ DC_POINT *lpPoint)");
   const SetCursorPos = user32.func("bool __stdcall SetCursorPos(int X, int Y)");
   const GetForegroundWindow = user32.func("void * __stdcall GetForegroundWindow()");
   const GetWindowThreadProcessId = user32.func("uint32 __stdcall GetWindowThreadProcessId(void *hWnd, _Out_ uint32 *lpdwProcessId)");
   const GetWindowTextW = user32.func("int __stdcall GetWindowTextW(void *hWnd, _Out_ uint16 *lpString, int nMaxCount)");
+  const GetLastInputInfo = user32.func("bool __stdcall GetLastInputInfo(_Inout_ DC_LASTINPUTINFO *plii)");
   const OpenProcess = kernel32.func("void * __stdcall OpenProcess(uint32 dwDesiredAccess, bool bInheritHandle, uint32 dwProcessId)");
   const CloseHandle = kernel32.func("bool __stdcall CloseHandle(void *hObject)");
   const QueryFullProcessImageNameW = kernel32.func("bool __stdcall QueryFullProcessImageNameW(void *hProcess, uint32 dwFlags, _Out_ uint16 *lpExeName, _Inout_ uint32 *lpdwSize)");
   const OpenProcessToken = advapi32.func("bool __stdcall OpenProcessToken(void *ProcessHandle, uint32 DesiredAccess, _Out_ void **TokenHandle)");
   const GetTokenInformation = advapi32.func("bool __stdcall GetTokenInformation(void *TokenHandle, int TokenInformationClass, _Out_ DC_TOKEN_ELEVATION *TokenInformation, uint32 TokenInformationLength, _Out_ uint32 *ReturnLength)");
+  const GetTokenIntegrityRaw = advapi32.func("bool __stdcall GetTokenInformation(void *TokenHandle, int TokenInformationClass, _Out_ uint8 *TokenInformation, uint32 TokenInformationLength, _Out_ uint32 *ReturnLength)");
+  const GetSidSubAuthorityCount = advapi32.func("uint8 * __stdcall GetSidSubAuthorityCount(void *pSid)");
+  const GetSidSubAuthority = advapi32.func("uint32 * __stdcall GetSidSubAuthority(void *pSid, uint32 nSubAuthority)");
   const GetTickCount = kernel32.func("uint32 __stdcall GetTickCount()");
 
   const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
   const TOKEN_QUERY = 0x0008;
   const TokenElevation = 20;
+  const TokenIntegrityLevel = 25;
+  const SECURITY_MANDATORY_MEDIUM_RID = 0x2000;
   const sizeofInput = koffi.sizeof(INPUT);
+  const sizeofLii = koffi.sizeof(LASTINPUTINFO);
 
   function readUtf16(buf, len) {
     return Buffer.from(buf.buffer, buf.byteOffset, len * 2).toString("utf16le");
@@ -124,7 +140,8 @@ async function createKoffiWin32Backend() {
       const title = titleLen > 0 ? readUtf16(titleBuf, titleLen) : "";
 
       let processName = "";
-      let elevated = false;
+      // Security #1: fail closed — assume elevated/higher integrity until token inspection proves otherwise.
+      let elevated = true;
       const hProc = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid);
       if (hProc) {
         try {
@@ -137,11 +154,29 @@ async function createKoffiWin32Backend() {
           const tokenOut = [null];
           if (OpenProcessToken(hProc, TOKEN_QUERY, tokenOut) && tokenOut[0]) {
             try {
-              const elev = { TokenIsElevated: 0 };
+              const elev = { TokenIsElevated: 1 };
               const retLen = [0];
-              if (GetTokenInformation(tokenOut[0], TokenElevation, elev, koffi.sizeof(TOKEN_ELEVATION), retLen)) {
-                elevated = elev.TokenIsElevated !== 0;
+              const gotElev = GetTokenInformation(tokenOut[0], TokenElevation, elev, koffi.sizeof(TOKEN_ELEVATION), retLen);
+              let integrityOk = false;
+              const ilBuf = new Uint8Array(256);
+              const ilLen = [0];
+              if (GetTokenIntegrityRaw(tokenOut[0], TokenIntegrityLevel, ilBuf, ilBuf.length, ilLen)) {
+                try {
+                  const tml = koffi.decode(ilBuf, TOKEN_MANDATORY_LABEL);
+                  if (tml?.Sid) {
+                    const countPtr = GetSidSubAuthorityCount(tml.Sid);
+                    const subCount = countPtr ? koffi.decode(countPtr, "uint8") : 0;
+                    if (subCount > 0) {
+                      const ridPtr = GetSidSubAuthority(tml.Sid, subCount - 1);
+                      const rid = ridPtr ? koffi.decode(ridPtr, "uint32") : Infinity;
+                      integrityOk = rid <= SECURITY_MANDATORY_MEDIUM_RID;
+                    }
+                  }
+                } catch {
+                  integrityOk = false;
+                }
               }
+              elevated = !(gotElev && elev.TokenIsElevated === 0 && integrityOk);
             } finally {
               CloseHandle(tokenOut[0]);
             }
@@ -152,26 +187,35 @@ async function createKoffiWin32Backend() {
       }
       return { hwnd: String(koffi.address(hwnd)), pid, processName, title, elevated };
     },
+    getLastInputTick() {
+      const lii = { cbSize: sizeofLii, dwTime: 0 };
+      if (!GetLastInputInfo(lii)) return null;
+      return lii.dwTime;
+    },
     getCurrentTick: () => GetTickCount(),
   };
 }
 
+function isValidExpectedTarget(expected) {
+  if (!expected || typeof expected !== "object") return false;
+  const hasHwnd = (typeof expected.hwnd === "string" && expected.hwnd.length > 0) ||
+    (typeof expected.hwnd === "number" && Number.isFinite(expected.hwnd) && expected.hwnd > 0);
+  const hasPid = typeof expected.pid === "number" && Number.isInteger(expected.pid) && expected.pid > 0;
+  const hasProc = typeof expected.processName === "string" && expected.processName.trim().length > 0;
+  return hasHwnd && hasPid && hasProc;
+}
+
 function targetMatches(expected, actual) {
-  if (!expected || !actual) return false;
-  if (expected.hwnd !== undefined && expected.hwnd !== actual.hwnd) return false;
-  if (expected.pid !== undefined && expected.pid !== actual.pid) return false;
-  if (expected.processName !== undefined) {
-    if (String(actual.processName || "").toLowerCase() !== String(expected.processName).toLowerCase()) {
-      return false;
-    }
-  }
-  return true;
+  if (!isValidExpectedTarget(expected) || !actual) return false;
+  if (String(expected.hwnd) !== String(actual.hwnd)) return false;
+  if (expected.pid !== actual.pid) return false;
+  return String(actual.processName || "").toLowerCase() === String(expected.processName).trim().toLowerCase();
 }
 
 /**
- * Restricted, fail-closed Win32 input adapter with target revalidation,
- * UIPI elevation refusal, held-key/button release, physical cursor override,
- * and post-release stop confirmation.
+ * Restricted, fail-closed Win32 input adapter with mandatory full target binding,
+ * UIPI elevation + integrity-level refusal, confirmed held-key/button release,
+ * physical cursor + input-tick override, and post-release stop confirmation.
  */
 export function createWin32InputAdapter({
   platform = process.platform,
@@ -182,6 +226,8 @@ export function createWin32InputAdapter({
   const heldKeys = new Set();
   const heldButtons = new Set();
   let lastAgentCursor = null;
+  let lastObservedInputTick = null;
+  let lastAgentInjectTick = null;
 
   async function ensureBackend() {
     if (platform !== "win32") return null;
@@ -199,7 +245,7 @@ export function createWin32InputAdapter({
 
   async function releaseAllInputs() {
     const b = await ensureBackend();
-    if (!b) return { released: 0 };
+    if (!b) return { released: 0, expectedCount: heldKeys.size + heldButtons.size, complete: heldKeys.size + heldButtons.size === 0 };
     const releaseEvents = [];
     for (const vk of heldKeys) {
       releaseEvents.push({ kind: "key", code: vk, up: true });
@@ -207,32 +253,63 @@ export function createWin32InputAdapter({
     for (const btn of heldButtons) {
       releaseEvents.push({ kind: "mouse", code: btn, up: true });
     }
-    let released = 0;
-    if (releaseEvents.length > 0) {
-      released = b.sendInputs(releaseEvents);
+    if (releaseEvents.length === 0) {
+      return { released: 0, expectedCount: 0, complete: true };
     }
-    heldKeys.clear();
-    heldButtons.clear();
-    return { released };
+    let released = 0;
+    try {
+      released = Number(b.sendInputs(releaseEvents)) || 0;
+    } catch {
+      released = 0;
+    }
+    // Security #3: only clear confirmed released inputs; never claim stopped on partial/failed release!
+    if (released === releaseEvents.length) {
+      heldKeys.clear();
+      heldButtons.clear();
+      return { released, expectedCount: releaseEvents.length, complete: true };
+    }
+    return { released, expectedCount: releaseEvents.length, complete: false };
   }
 
   function checkPhysicalOverride(b) {
-    if (!lastAgentCursor) return false;
-    const cur = b.getCursorPos();
-    if (!cur) return false;
-    return Math.hypot(cur.x - lastAgentCursor.x, cur.y - lastAgentCursor.y) > cursorDriftThresholdPx;
+    if (lastAgentCursor) {
+      const cur = b.getCursorPos();
+      if (cur && Math.hypot(cur.x - lastAgentCursor.x, cur.y - lastAgentCursor.y) > cursorDriftThresholdPx) {
+        return true;
+      }
+    }
+    if (typeof b.getLastInputTick === "function" && lastObservedInputTick !== null) {
+      const tick = b.getLastInputTick();
+      if (typeof tick === "number" && tick !== lastObservedInputTick) {
+        // Ignore input timestamps occurring right alongside our own last SendInput call.
+        const nearAgent = lastAgentInjectTick !== null && Math.abs(tick - lastAgentInjectTick) <= 1;
+        if (!nearAgent) return true;
+      }
+    }
+    return false;
   }
 
-  async function abortSafely(reason, onExecutionStopped) {
-    const { released } = await releaseAllInputs();
+  async function abortSafely(reason, onExecutionStopped, extra = {}) {
+    const release = await releaseAllInputs();
     lastAgentCursor = null;
-    if (typeof onExecutionStopped === "function") {
+    lastObservedInputTick = null;
+    lastAgentInjectTick = null;
+    if (release.complete && typeof onExecutionStopped === "function") {
       onExecutionStopped();
     }
-    return { ok: false, reason, releasedInputs: released };
+    return {
+      ok: false,
+      reason,
+      releasedInputs: release.released,
+      ...(release.complete ? {} : { releaseFailed: true }),
+      ...extra,
+    };
   }
 
   async function validateBeforeInject(b, expectedTarget, signal, onExecutionStopped) {
+    if (!isValidExpectedTarget(expectedTarget)) {
+      return abortSafely("invalid-target", onExecutionStopped);
+    }
     if (signal?.aborted) {
       return abortSafely("cancelled", onExecutionStopped);
     }
@@ -241,13 +318,13 @@ export function createWin32InputAdapter({
     }
     const fg = b.getForegroundWindowInfo();
     if (!fg) {
-      return { ok: false, reason: "no-foreground-window" };
+      return abortSafely("no-foreground-window", onExecutionStopped);
     }
     if (fg.elevated) {
-      return { ok: false, reason: "elevated-target-blocked" };
+      return abortSafely("elevated-target-blocked", onExecutionStopped);
     }
     if (!targetMatches(expectedTarget, fg)) {
-      return { ok: false, reason: "target-mismatch", actual: fg };
+      return abortSafely("target-mismatch", onExecutionStopped, { actual: fg });
     }
     return { ok: true, foreground: fg };
   }
@@ -257,6 +334,16 @@ export function createWin32InputAdapter({
     const b = await ensureBackend();
     if (!b) return { ok: false, reason: "backend-unavailable" };
     if (typeof text !== "string") return { ok: false, reason: "invalid-text" };
+
+    // Capture baseline cursor/input tick on entry if caller did not explicitly record it
+    if (!lastAgentCursor) {
+      const cur = b.getCursorPos();
+      if (cur) lastAgentCursor = { x: cur.x, y: cur.y };
+    }
+    if (typeof b.getLastInputTick === "function") {
+      const t = b.getLastInputTick();
+      if (typeof t === "number") lastObservedInputTick = t;
+    }
 
     const pre = await validateBeforeInject(b, expectedTarget, signal, onExecutionStopped);
     if (!pre.ok) return pre;
@@ -268,12 +355,23 @@ export function createWin32InputAdapter({
         return { ...check, charsTyped: typed };
       }
       const code = text.charCodeAt(i);
+      const injectTick = typeof b.getCurrentTick === "function" ? b.getCurrentTick() : null;
       const sent = b.sendInputs([
         { kind: "unicode", code, up: false },
         { kind: "unicode", code, up: true },
       ]);
       if (sent !== 2) {
-        return abortSafely("send-input-failed", onExecutionStopped);
+        return abortSafely("send-input-failed", onExecutionStopped, { charsTyped: typed });
+      }
+      if (injectTick !== null) {
+        lastAgentInjectTick = injectTick;
+        if (typeof b.getLastInputTick === "function") {
+          const postTick = b.getLastInputTick();
+          // Only advance baseline if input tick matches our own SendInput window.
+          if (typeof postTick === "number" && Math.abs(postTick - injectTick) <= 1) {
+            lastObservedInputTick = postTick;
+          }
+        }
       }
       typed += 1;
       if (chunkDelayMs > 0) {

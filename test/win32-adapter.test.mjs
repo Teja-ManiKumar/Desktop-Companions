@@ -99,7 +99,71 @@ test("win32 adapter detects physical user mouse movement and yields immediately"
 
 test("win32 adapter fails cleanly on non-win32 platforms without loading koffi", async () => {
   const adapter = createWin32InputAdapter({ platform: "linux" });
-  const res = await adapter.typeText("hi", { expectedTarget: { processName: "notepad.exe" } });
+  const res = await adapter.typeText("hi", { expectedTarget: { hwnd: "1", pid: 1, processName: "notepad.exe" } });
   assert.equal(res.ok, false);
   assert.equal(res.reason, "unsupported-platform");
+});
+
+test("win32 security regressions: rejects partial expectedTarget, fails closed on partial SendInput release, releases held inputs on mismatch, and detects physical input tick", async () => {
+  // #2: Partial/empty expectedTarget MUST fail closed
+  const fakePartial = makeFakeBackend();
+  const aPartial = createWin32InputAdapter({ platform: "win32", backend: fakePartial.backend });
+  assert.equal((await aPartial.typeText("x", { expectedTarget: {} })).reason, "invalid-target");
+  assert.equal((await aPartial.typeText("x", { expectedTarget: { processName: "notepad.exe" } })).reason, "invalid-target");
+  assert.equal(fakePartial.sent.length, 0);
+
+  // #3: Partial SendInput release MUST NOT clear held keys or fire onExecutionStopped
+  const fakeFail = makeFakeBackend();
+  let stoppedCalled = false;
+  const aFail = createWin32InputAdapter({
+    platform: "win32",
+    backend: { ...fakeFail.backend, sendInputs: () => 0 },
+  });
+  aFail.trackKeyDown(0x11);
+  const ac = new AbortController();
+  ac.abort();
+  const failRes = await aFail.typeText("x", {
+    expectedTarget: { hwnd: 10, pid: 1234, processName: "notepad.exe" },
+    signal: ac.signal,
+    onExecutionStopped: () => { stoppedCalled = true; },
+  });
+  assert.equal(failRes.releaseFailed, true);
+  assert.equal(stoppedCalled, false);
+
+  // #4: Target mismatch MUST release held inputs
+  const fakeMis = makeFakeBackend();
+  const aMis = createWin32InputAdapter({ platform: "win32", backend: fakeMis.backend });
+  aMis.trackKeyDown(0x10);
+  const misRes = await aMis.typeText("x", {
+    expectedTarget: { hwnd: 99, pid: 1234, processName: "notepad.exe" },
+  });
+  assert.equal(misRes.reason, "target-mismatch");
+  assert.equal(fakeMis.sent.length, 1);
+  assert.equal(fakeMis.sent[0].up, true);
+
+  // #5: Physical keyboard/input tick change during typing triggers physical-user-override
+  const fakeKb = makeFakeBackend();
+  let lastTick = 100;
+  let nowTick = 100;
+  const aKb = createWin32InputAdapter({
+    platform: "win32",
+    backend: {
+      ...fakeKb.backend,
+      getLastInputTick: () => lastTick,
+      getCurrentTick: () => nowTick,
+      sendInputs(batch) {
+        fakeKb.sent.push(...batch);
+        // Simulate physical user pressing a key after char 0
+        lastTick = 200;
+        nowTick = 205;
+        return batch.length;
+      },
+    },
+  });
+  const kbRes = await aKb.typeText("ABCD", {
+    expectedTarget: { hwnd: 10, pid: 1234, processName: "notepad.exe" },
+  });
+  assert.equal(kbRes.ok, false);
+  assert.equal(kbRes.reason, "physical-user-override");
+  assert.equal(kbRes.charsTyped, 1);
 });

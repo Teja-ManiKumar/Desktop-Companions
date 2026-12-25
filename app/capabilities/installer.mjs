@@ -22,8 +22,15 @@ export function verifyArchiveEntryPath(entryPath, targetRoot) {
     throw new Error(`Archive entry path must be relative: "${entryPath}"`);
   }
   const segments = entryPath.split(/[\\/]+/);
-  if (segments.some(segment => segment === "..")) {
-    throw new Error(`Archive entry path escapes target root: "${entryPath}"`);
+  const WINDOWS_RESERVED = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\..*)?$/i;
+  for (const segment of segments) {
+    if (segment === "..") {
+      throw new Error(`Archive entry path escapes target root: "${entryPath}"`);
+    }
+    // Security #8: reject Windows trailing dots/spaces, ADS colons, and reserved device names.
+    if (segment.includes(":") || (segment !== "." && /[. ]$/.test(segment)) || WINDOWS_RESERVED.test(segment)) {
+      throw new Error(`Archive entry path contains unsafe segment: "${entryPath}"`);
+    }
   }
   const resolvedRoot = path.resolve(targetRoot);
   const resolvedEntry = path.resolve(resolvedRoot, entryPath);

@@ -69,3 +69,27 @@ test("voice worker falls back to Windows SAPI when Piper fails and enforces time
 
   await worker.dispose();
 });
+
+test("voice worker disposes late-resolving spawnBackend when dispose() races with warm()", async () => {
+  let resolveSpawn;
+  let lateDisposed = false;
+  const worker = createVoiceWorker({
+    spawnBackend: () => new Promise(resolve => {
+      resolveSpawn = () => resolve({
+        transcribe: async () => ({ text: "late" }),
+        speak: async () => ({ ok: true }),
+        dispose: async () => { lateDisposed = true; },
+      });
+    }),
+  });
+
+  const warmPromise = worker.warm();
+  await worker.dispose();
+  resolveSpawn();
+  const warmRes = await warmPromise;
+
+  assert.equal(warmRes.ok, false);
+  assert.equal(warmRes.reason, "disposed");
+  assert.equal(lateDisposed, true);
+  assert.equal(worker.status().state, "stopped");
+});
