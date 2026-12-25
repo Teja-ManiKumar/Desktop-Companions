@@ -16,6 +16,15 @@ const EXTERNAL_MUTATIONS = new Set([
   "delegate_meg",
 ]);
 
+const WINDOW_TARGETED_MUTATIONS = new Set([
+  "move",
+  "click",
+  "double_click",
+  "type",
+  "hotkey",
+  "scroll",
+]);
+
 function matchesAllowedApps(allowedApps, candidate) {
   if (allowedApps === "*") {
     return true;
@@ -58,7 +67,7 @@ export function createSupervisor({
   }
 
   function evaluate(ctx, req = {}) {
-    const ts = typeof req?.now === "number" && Number.isFinite(req.now) ? req.now : now();
+    const ts = now();
 
     const validated = validateExecutionContext(ctx, ts);
     if (!validated.ok) {
@@ -70,15 +79,26 @@ export function createSupervisor({
       return finish(safeCtx, req, { decision: "deny", reason: "cancelled" }, ts);
     }
 
-    if (isQuarantined(safeCtx.companionInstanceId)) {
+    let quarantined = false;
+    try {
+      quarantined = Boolean(isQuarantined(safeCtx.companionInstanceId));
+    } catch {
+      return finish(safeCtx, req, { decision: "deny", reason: "executor-quarantined" }, ts);
+    }
+    if (quarantined) {
       return finish(safeCtx, req, { decision: "deny", reason: "executor-quarantined" }, ts);
     }
 
-    if (
-      typeof getPermissionVersion === "function" &&
-      safeCtx.permissionVersion !== getPermissionVersion(safeCtx.companionInstanceId)
-    ) {
-      return finish(safeCtx, req, { decision: "deny", reason: "stale-permission-version" }, ts);
+    if (typeof getPermissionVersion === "function") {
+      let currentVersion;
+      try {
+        currentVersion = getPermissionVersion(safeCtx.companionInstanceId);
+      } catch {
+        return finish(safeCtx, req, { decision: "deny", reason: "permission-check-error" }, ts);
+      }
+      if (safeCtx.permissionVersion !== currentVersion) {
+        return finish(safeCtx, req, { decision: "deny", reason: "stale-permission-version" }, ts);
+      }
     }
 
     const action = req?.action;
@@ -91,17 +111,18 @@ export function createSupervisor({
     }
 
     if (safeCtx.scope.allowedApps !== "*") {
-      if (
-        req?.windowInfo?.processName &&
-        !matchesAllowedApps(safeCtx.scope.allowedApps, req.windowInfo.processName)
-      ) {
-        return finish(safeCtx, req, { decision: "deny", reason: "app-out-of-scope" }, ts);
-      }
-      if (
-        action.type === "open_app" &&
-        !matchesAllowedApps(safeCtx.scope.allowedApps, action.target)
-      ) {
-        return finish(safeCtx, req, { decision: "deny", reason: "app-out-of-scope" }, ts);
+      if (WINDOW_TARGETED_MUTATIONS.has(action.type)) {
+        const procName = req?.windowInfo?.processName;
+        if (typeof procName !== "string" || procName.trim().length === 0) {
+          return finish(safeCtx, req, { decision: "deny", reason: "missing-process-name" }, ts);
+        }
+        if (!matchesAllowedApps(safeCtx.scope.allowedApps, procName)) {
+          return finish(safeCtx, req, { decision: "deny", reason: "app-out-of-scope" }, ts);
+        }
+      } else if (action.type === "open_app") {
+        if (!matchesAllowedApps(safeCtx.scope.allowedApps, action.target)) {
+          return finish(safeCtx, req, { decision: "deny", reason: "app-out-of-scope" }, ts);
+        }
       }
     }
 

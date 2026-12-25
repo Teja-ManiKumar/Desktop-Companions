@@ -41,7 +41,7 @@ export function createCancellation({
   }
 
   function recordExecutionStopped(ts = clock()) {
-    if (cancelRequestedAt === null) {
+    if (cancelRequestedAt === null || typeof ts !== "number" || !Number.isFinite(ts)) {
       return null;
     }
     if (stoppedLatencyMs === null) {

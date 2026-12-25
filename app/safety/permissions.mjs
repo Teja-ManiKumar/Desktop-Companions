@@ -57,40 +57,104 @@ const SECURITY_SETTINGS_TARGETS = [
   "ms-settings:privacy",
 ];
 
-const SECURITY_TAMPERING_PATTERNS = [
-  /\bnetsh\s+advfirewall\b.*\b(?:off|disable)\b/i,
-  /\bSet-NetFirewallProfile\b.*\bFalse\b/i,
+const SECURITY_TAMPERING_SIMPLE_PATTERNS = [
   /\bEnableLUA\b/i,
   /\bDisableRealtimeMonitoring\b/i,
-  /\bSet-MpPreference\b.*\b-Disable/i,
+  /\bSet-MpPreference\b[^\r\n]{0,120}-Disable/i,
   /\bsc\s+(?:stop|config)\s+WinDefend\b/i,
 ];
+
+const NETSH_ADVFIREWALL_RE = /\bnetsh\s+advfirewall\b/i;
+const FIREWALL_OFF_RE = /\b(?:off|disable)\b/i;
+const SET_NET_FIREWALL_RE = /\bSet-NetFirewallProfile\b/i;
+const FALSE_VALUE_RE = /\bFalse\b/i;
 
 const KEY_ALIASES = Object.freeze({
   control: "ctrl",
   ctrl: "ctrl",
+  lctrl: "ctrl",
+  rctrl: "ctrl",
+  control_l: "ctrl",
+  control_r: "ctrl",
+  vk_control: "ctrl",
+  vk_lcontrol: "ctrl",
+  vk_rcontrol: "ctrl",
   alt: "alt",
+  lalt: "alt",
+  ralt: "alt",
+  alt_l: "alt",
+  alt_r: "alt",
+  vk_menu: "alt",
+  vk_lmenu: "alt",
+  vk_rmenu: "alt",
   option: "alt",
+  loption: "alt",
+  roption: "alt",
   shift: "shift",
+  lshift: "shift",
+  rshift: "shift",
+  shift_l: "shift",
+  shift_r: "shift",
+  vk_shift: "shift",
+  vk_lshift: "shift",
+  vk_rshift: "shift",
   win: "win",
+  lwin: "win",
+  rwin: "win",
   windows: "win",
   meta: "win",
+  meta_l: "win",
+  meta_r: "win",
   super: "win",
+  super_l: "win",
+  super_r: "win",
+  vk_lwin: "win",
+  vk_rwin: "win",
   cmd: "win",
+  lcmd: "win",
+  rcmd: "win",
   command: "win",
+  command_l: "win",
+  command_r: "win",
   del: "delete",
   delete: "delete",
   esc: "escape",
   escape: "escape",
 });
 
-const DENIED_HOTKEY_COMBOS = new Set([
-  "alt+ctrl+delete",
-  "ctrl+escape+shift",
-  "l+win",
-  "i+win",
-  "win+x",
-]);
+const DENIED_HOTKEY_SETS = [
+  ["ctrl", "alt", "delete"],
+  ["ctrl", "shift", "escape"],
+  ["win", "l"],
+  ["win", "i"],
+  ["win", "x"],
+];
+
+function hasSecurityTampering(text) {
+  if (typeof text !== "string" || text.length === 0) {
+    return false;
+  }
+  if (SECURITY_TAMPERING_SIMPLE_PATTERNS.some(re => re.test(text))) {
+    return true;
+  }
+  const lines = text.split(/\r?\n/);
+  for (const line of lines) {
+    if (NETSH_ADVFIREWALL_RE.test(line) && FIREWALL_OFF_RE.test(line)) {
+      return true;
+    }
+    if (SET_NET_FIREWALL_RE.test(line) && FALSE_VALUE_RE.test(line)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function normalizeUiaName(name) {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
+    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
+    .replace(/[_\-.]+/g, " ");
+}
 
 function normalizeProcessName(name) {
   if (typeof name !== "string") {
@@ -100,19 +164,29 @@ function normalizeProcessName(name) {
   return base.endsWith(".exe") ? base.slice(0, -4) : base;
 }
 
-function normalizeHotkeyCombo(keys) {
+function parseHotkeyKeys(keys) {
   if (!Array.isArray(keys) || keys.length === 0) {
-    return "";
+    return { ok: false, keySet: null };
   }
-  const normalized = [];
+  const keySet = new Set();
   for (const raw of keys) {
-    if (typeof raw !== "string" || !raw.trim()) {
-      return "";
+    if (typeof raw !== "string") {
+      return { ok: false, keySet: null };
     }
-    const lower = raw.trim().toLowerCase();
-    normalized.push(KEY_ALIASES[lower] ?? lower);
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { ok: false, keySet: null };
+    }
+    const parts = trimmed.split("+");
+    for (const part of parts) {
+      const lower = part.trim().toLowerCase();
+      if (!lower) {
+        return { ok: false, keySet: null };
+      }
+      keySet.add(KEY_ALIASES[lower] ?? lower);
+    }
   }
-  return [...new Set(normalized)].sort().join("+");
+  return keySet.size > 0 ? { ok: true, keySet } : { ok: false, keySet: null };
 }
 
 function isSecuritySettingsTarget(target) {
@@ -130,18 +204,23 @@ function isAppAllowlisted(target, allowlist) {
   if (typeof target !== "string" || !allowlist) {
     return false;
   }
+  const normalizedTarget = target.trim().toLowerCase();
+  if (!normalizedTarget) {
+    return false;
+  }
   const list = allowlist instanceof Set ? allowlist : Array.isArray(allowlist) ? allowlist : null;
   if (!list) {
     return false;
   }
-  const normalizedTarget = target.trim().toLowerCase();
-  const baseTarget = normalizeProcessName(target);
   for (const entry of list) {
     if (typeof entry !== "string") {
       continue;
     }
     const normalizedEntry = entry.trim().toLowerCase();
-    if (normalizedEntry === normalizedTarget || normalizeProcessName(entry) === baseTarget) {
+    if (!normalizedEntry) {
+      continue;
+    }
+    if (normalizedEntry === normalizedTarget) {
       return true;
     }
   }
@@ -196,18 +275,23 @@ export function classifyRisk({ action, uiaTarget, windowInfo, allowlistedApps } 
     denyReasons.push("password-field-blocked");
   }
   if (type === "hotkey") {
-    const combo = normalizeHotkeyCombo(action.keys);
-    if (DENIED_HOTKEY_COMBOS.has(combo)) {
+    const parsed = parseHotkeyKeys(action.keys);
+    if (!parsed.ok) {
+      denyReasons.push("malformed-hotkey");
+    } else if (DENIED_HOTKEY_SETS.some(combo => combo.every(k => parsed.keySet.has(k)))) {
       denyReasons.push("security-hotkey-blocked");
     }
   }
-  if (type === "open_app" && isSecuritySettingsTarget(action.target)) {
-    denyReasons.push("security-settings-blocked");
-  }
-  if (type === "type" && typeof action.text === "string") {
-    if (SECURITY_TAMPERING_PATTERNS.some(re => re.test(action.text))) {
+  if (type === "open_app") {
+    if (isSecuritySettingsTarget(action.target)) {
+      denyReasons.push("security-settings-blocked");
+    }
+    if (hasSecurityTampering(action.target)) {
       denyReasons.push("security-tampering-blocked");
     }
+  }
+  if (type === "type" && hasSecurityTampering(action.text)) {
+    denyReasons.push("security-tampering-blocked");
   }
 
   if (denyReasons.length > 0) {
@@ -230,7 +314,7 @@ export function classifyRisk({ action, uiaTarget, windowInfo, allowlistedApps } 
       askReasons.push("unverified-target");
     }
 
-    if (typeof uiaTarget?.name === "string" && CONSEQUENTIAL_NAME_RE.test(uiaTarget.name)) {
+    if (typeof uiaTarget?.name === "string" && CONSEQUENTIAL_NAME_RE.test(normalizeUiaName(uiaTarget.name))) {
       askReasons.push("consequential-uia-target");
     }
 
@@ -238,7 +322,7 @@ export function classifyRisk({ action, uiaTarget, windowInfo, allowlistedApps } 
       askReasons.push("terminal-target");
     }
 
-    if (windowInfo?.isBrowser === true && !uiaTarget?.originVerified) {
+    if (windowInfo?.isBrowser === true && uiaTarget?.originVerified !== true) {
       askReasons.push("unverified-browser-origin");
     }
   }
@@ -248,8 +332,7 @@ export function classifyRisk({ action, uiaTarget, windowInfo, allowlistedApps } 
   }
 
   if (type === "open_app") {
-    const effectiveAllowlist = allowlistedApps ?? windowInfo?.allowlistedApps;
-    if (!isAppAllowlisted(action.target, effectiveAllowlist)) {
+    if (!isAppAllowlisted(action.target, allowlistedApps)) {
       askReasons.push("open-app-not-allowlisted");
     }
   }

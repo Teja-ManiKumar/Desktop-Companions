@@ -553,3 +553,375 @@ test("default shortcuts do not collide with reserved OS shortcuts", () => {
     assert.equal(reserved.has(combo), false, `${name} (${combo}) collides with reserved shortcut`);
   }
 });
+
+// ---- Security review regression tests ----
+
+test("classifyRisk normalizes hotkey aliases, splits '+' combos, enforces subset containment, and denies malformed keys", () => {
+  for (const keys of [
+    ["LCtrl", "RAlt", "Delete"],
+    ["VK_CONTROL", "VK_MENU", "Del"],
+    ["Ctrl+Alt+Delete"],
+    ["Ctrl", "Alt", "Delete", "Shift"],
+    ["Win+L"],
+    ["VK_LWIN", "L", "Shift"],
+    ["Meta_L", "L"],
+    ["Control_L", "Shift_R", "Esc"],
+  ]) {
+    const res = classifyRisk({
+      action: { type: "hotkey", keys },
+      uiaTarget: { controlType: "Pane", name: "Desktop" },
+      windowInfo: { processName: "explorer.exe" },
+    });
+    assert.equal(res.tier, "deny", `expected deny for hotkey ${JSON.stringify(keys)}`);
+    assert.ok(res.reasons.includes("security-hotkey-blocked"));
+  }
+
+  for (const malformed of [
+    [],
+    [""],
+    ["Ctrl", ""],
+    ["Ctrl+"],
+    [null],
+    [123],
+    "Ctrl+C",
+  ]) {
+    const res = classifyRisk({
+      action: { type: "hotkey", keys: malformed },
+      uiaTarget: { controlType: "Pane", name: "Desktop" },
+      windowInfo: { processName: "explorer.exe" },
+    });
+    assert.equal(res.tier, "deny", `expected deny for malformed hotkey ${JSON.stringify(malformed)}`);
+    assert.ok(res.reasons.includes("malformed-hotkey"));
+  }
+});
+
+test("classifyRisk ignores untrusted windowInfo.allowlistedApps and requires exact normalized match for open_app", () => {
+  const spoofedPolicy = classifyRisk({
+    action: { type: "open_app", target: "notepad.exe" },
+    uiaTarget: null,
+    windowInfo: { allowlistedApps: ["notepad.exe"] },
+  });
+  assert.equal(spoofedPolicy.tier, "ask");
+  assert.ok(spoofedPolicy.reasons.includes("open-app-not-allowlisted"));
+
+  const pathSpoof = classifyRisk({
+    action: { type: "open_app", target: "C:\\Temp\\evil\\notepad.exe" },
+    uiaTarget: null,
+    windowInfo: {},
+    allowlistedApps: ["notepad.exe"],
+  });
+  assert.equal(pathSpoof.tier, "ask");
+
+  const flagSpoof = classifyRisk({
+    action: { type: "open_app", target: "evil.exe /x/notepad.exe" },
+    uiaTarget: null,
+    windowInfo: {},
+    allowlistedApps: ["notepad.exe"],
+  });
+  assert.equal(flagSpoof.tier, "ask");
+
+  const emptyEntry = classifyRisk({
+    action: { type: "open_app", target: "   " },
+    uiaTarget: null,
+    windowInfo: {},
+    allowlistedApps: ["   "],
+  });
+  assert.equal(emptyEntry.tier, "ask");
+
+  const exactMatch = classifyRisk({
+    action: { type: "open_app", target: "Notepad.exe" },
+    uiaTarget: null,
+    windowInfo: {},
+    allowlistedApps: ["notepad.exe"],
+  });
+  assert.equal(exactMatch.tier, "allow");
+});
+
+test("classifyRisk blocks security tampering in open_app.target and handles long netsh lines without ReDoS", () => {
+  const tamperOpen = classifyRisk({
+    action: { type: "open_app", target: "powershell.exe -Command Set-MpPreference -DisableRealtimeMonitoring $true" },
+    uiaTarget: null,
+    windowInfo: {},
+    allowlistedApps: ["powershell.exe -Command Set-MpPreference -DisableRealtimeMonitoring $true"],
+  });
+  assert.equal(tamperOpen.tier, "deny");
+  assert.ok(tamperOpen.reasons.includes("security-tampering-blocked"));
+
+  const longNetsh = `netsh advfirewall ${"x".repeat(50000)}`;
+  const start = performance.now();
+  const res = classifyRisk({
+    action: { type: "type", text: longNetsh },
+    uiaTarget: { controlType: "Edit", name: "Notes" },
+    windowInfo: { processName: "notepad.exe" },
+  });
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 200, `expected linear time, got ${elapsed}ms`);
+  assert.equal(res.tier, "allow");
+});
+
+test("classifyRisk catches snake_case/camelCase consequential UIA names and requires strict boolean originVerified", () => {
+  for (const name of ["delete_account", "btn_send", "allow_access", "DeleteAccount", "ConfirmPayment"]) {
+    const res = classifyRisk({
+      action: { type: "click", x: 10, y: 10, label: "Next" },
+      uiaTarget: { controlType: "Button", name, originVerified: true },
+      windowInfo: { processName: "app.exe", isBrowser: false },
+    });
+    assert.equal(res.tier, "ask", `expected ask for UIA name ${name}`);
+    assert.ok(res.reasons.includes("consequential-uia-target"));
+  }
+
+  for (const truthy of ["true", 1, {}, []]) {
+    const res = classifyRisk({
+      action: { type: "click", x: 10, y: 10 },
+      uiaTarget: { controlType: "Button", name: "Next", originVerified: truthy },
+      windowInfo: { processName: "chrome.exe", isBrowser: true },
+    });
+    assert.equal(res.tier, "ask", `expected ask for non-boolean originVerified=${JSON.stringify(truthy)}`);
+    assert.ok(res.reasons.includes("unverified-browser-origin"));
+  }
+});
+
+test("ipc-guard rejects remote file:// hosts and URL userinfo", () => {
+  const guard = createIpcGuard({
+    allowedSenders: new Set([1]),
+    allowedOrigins: new Set(["file://", "spider://companion"]),
+    channels: {
+      ping: { validate: () => ({ ok: true }) },
+    },
+  });
+
+  assert.equal(
+    guard.assertMessage({
+      senderId: 1,
+      frameUrl: "file:///C:/app/index.html",
+      isMainFrame: true,
+      channel: "ping",
+      payload: {},
+    }).ok,
+    true,
+  );
+
+  assert.equal(
+    guard.assertMessage({
+      senderId: 1,
+      frameUrl: "file://attacker.example/share/evil.html",
+      isMainFrame: true,
+      channel: "ping",
+      payload: {},
+    }).ok,
+    false,
+  );
+
+  assert.equal(
+    guard.assertMessage({
+      senderId: 1,
+      frameUrl: "spider://user:pass@companion/index.html",
+      isMainFrame: true,
+      channel: "ping",
+      payload: {},
+    }).ok,
+    false,
+  );
+
+  assert.equal(
+    guard.assertMessage({
+      senderId: 1,
+      frameUrl: "spider://admin@companion/index.html",
+      isMainFrame: true,
+      channel: "ping",
+      payload: {},
+    }).ok,
+    false,
+  );
+});
+
+test("redactSensitive redacts JSON-quoted secrets and handles unclosed/repeated PEM headers linearly", () => {
+  const jsonSecrets = JSON.stringify({
+    password: "json-password-123",
+    api_key: "json-apikey-456",
+    token: "json-token-789",
+    secret: "json-secret-000",
+    apiKey: "json-camel-apikey",
+  });
+  const redactedJson = redactSensitive(jsonSecrets);
+  for (const leak of [
+    "json-password-123",
+    "json-apikey-456",
+    "json-token-789",
+    "json-secret-000",
+    "json-camel-apikey",
+  ]) {
+    assert.equal(redactedJson.includes(leak), false, `expected JSON secret redacted: ${leak}`);
+  }
+
+  const unclosedPem = `-----BEGIN PRIVATE KEY-----\n${"A".repeat(20000)}`;
+  const start = performance.now();
+  const redactedPem = redactSensitive(unclosedPem);
+  const elapsed = performance.now() - start;
+  assert.ok(elapsed < 200, `expected linear PEM scan, got ${elapsed}ms`);
+  assert.equal(redactedPem.includes("AAAAA"), false);
+
+  const repeatedHeaders = "-----BEGIN PRIVATE KEY-----".repeat(500);
+  const start2 = performance.now();
+  const redactedRepeated = redactSensitive(repeatedHeaders);
+  const elapsed2 = performance.now() - start2;
+  assert.ok(elapsed2 < 200, `expected linear repeated PEM scan, got ${elapsed2}ms`);
+  assert.ok(redactedRepeated.includes("[REDACTED_PRIVATE_KEY]"));
+});
+
+test("createAuditLog redacts Error, URL, Map, Set, sensitive keys, and preserves shared non-circular refs", () => {
+  const audit = createAuditLog();
+  const shared = { tag: "shared-ok" };
+  const err = new Error("failed with token=supersecretval");
+  const url = new URL("https://example.com/?api_key=urlsecret123&ok=1");
+  const map = new Map([
+    ["password", "mapsecret"],
+    ["note", "sk-1234567890abcdefghijklmnop"],
+  ]);
+  const set = new Set(["ghp_1234567890abcdefghijklmno"]);
+
+  const cyclic = { name: "root" };
+  cyclic.self = cyclic;
+
+  const entry = audit.record({
+    err,
+    url,
+    map,
+    set,
+    password: "plaintext-password",
+    apiKey: "plaintext-apikey",
+    authorization: "CustomSecretHeader",
+    cookie: "session=abc123",
+    credential: "cred-val",
+    a: shared,
+    b: shared,
+    cyclic,
+  });
+
+  const dump = JSON.stringify(entry);
+  for (const leak of [
+    "supersecretval",
+    "urlsecret123",
+    "mapsecret",
+    "sk-1234567890abcdefghijklmnop",
+    "ghp_1234567890abcdefghijklmno",
+    "plaintext-password",
+    "plaintext-apikey",
+    "CustomSecretHeader",
+    "session=abc123",
+    "cred-val",
+  ]) {
+    assert.equal(dump.includes(leak), false, `expected audit log redaction for: ${leak}`);
+  }
+  assert.deepEqual(entry.a, { tag: "shared-ok" });
+  assert.deepEqual(entry.b, { tag: "shared-ok" });
+  assert.equal(entry.cyclic.self, "[Circular]");
+});
+
+test("cancellation recordExecutionStopped guards against NaN and Infinity timestamps", () => {
+  const c = createCancellation({ clock: () => 100 });
+  c.triggerEmergency("test", 100);
+  assert.equal(c.recordExecutionStopped(Number.NaN), null);
+  assert.equal(c.recordExecutionStopped(Number.POSITIVE_INFINITY), null);
+  assert.equal(c.lastAbortLatencyMs(), null);
+  assert.equal(c.recordExecutionStopped(135), 35);
+  assert.equal(c.lastAbortLatencyMs(), 35);
+});
+
+test("supervisor denies missing processName, ignores req.now, validates open_app target, fails closed on throwing hooks, and supports user activity / releaseHold", async () => {
+  let currentNow = 5000;
+  let releasedCtx = null;
+  const sup = createSupervisor({
+    hasUi: true,
+    now: () => currentNow,
+    onHoldRelease: async ctx => {
+      releasedCtx = ctx;
+    },
+  });
+
+  // Missing processName on window-targeted mutation when allowedApps !== "*"
+  const missingProc = sup.evaluate(
+    makeCtx({ deadline: 10_000, scope: { allowedApps: ["notepad.exe"], allowedActions: ["click"], allowedDataDomains: ["screen"] } }),
+    {
+      action: { type: "click", x: 10, y: 10 },
+      uiaTarget: { controlType: "Button", name: "Bold" },
+      windowInfo: {},
+    },
+  );
+  assert.equal(missingProc.decision, "deny");
+  assert.ok(["app-out-of-scope", "missing-process-name"].includes(missingProc.reason));
+
+  // req.now: 0 must NOT bypass expired deadline
+  currentNow = 20_000;
+  const expiredBypass = sup.evaluate(makeCtx({ deadline: 10_000 }), {
+    now: 0,
+    action: { type: "speak", text: "hi" },
+  });
+  assert.equal(expiredBypass.decision, "deny");
+  assert.equal(expiredBypass.reason, "expired-deadline");
+
+  // open_app validates action.target, not currently focused window
+  currentNow = 5000;
+  const openAllowedFromChrome = sup.evaluate(
+    makeCtx({ deadline: 10_000, scope: { allowedApps: ["notepad.exe"], allowedActions: ["open_app"], allowedDataDomains: ["screen"] } }),
+    {
+      action: { type: "open_app", target: "notepad.exe" },
+      uiaTarget: null,
+      windowInfo: { processName: "chrome.exe" },
+      allowlistedApps: ["notepad.exe"],
+    },
+  );
+  assert.equal(openAllowedFromChrome.decision, "allow");
+
+  const openDisallowedFromNotepad = sup.evaluate(
+    makeCtx({ deadline: 10_000, scope: { allowedApps: ["notepad.exe"], allowedActions: ["open_app"], allowedDataDomains: ["screen"] } }),
+    {
+      action: { type: "open_app", target: "chrome.exe" },
+      uiaTarget: null,
+      windowInfo: { processName: "notepad.exe" },
+    },
+  );
+  assert.equal(openDisallowedFromNotepad.decision, "deny");
+  assert.equal(openDisallowedFromNotepad.reason, "app-out-of-scope");
+
+  // pauseForUserActivity / resumeAfterUserActivity / isUserActive / releaseHold
+  assert.equal(sup.isUserActive(), false);
+  sup.pauseForUserActivity();
+  assert.equal(sup.isUserActive(), true);
+  const paused = sup.evaluate(makeCtx({ deadline: 10_000 }), {
+    action: { type: "click", x: 10, y: 10 },
+    uiaTarget: { controlType: "Button", name: "Bold" },
+    windowInfo: { processName: "notepad.exe" },
+  });
+  assert.equal(paused.decision, "deny");
+  assert.equal(paused.reason, "user-active");
+  sup.resumeAfterUserActivity();
+  assert.equal(sup.isUserActive(), false);
+  const resumed = sup.evaluate(makeCtx({ deadline: 10_000 }), {
+    action: { type: "click", x: 10, y: 10 },
+    uiaTarget: { controlType: "Button", name: "Bold" },
+    windowInfo: { processName: "notepad.exe" },
+  });
+  assert.equal(resumed.decision, "allow");
+
+  const ctx = makeCtx({ deadline: 10_000 });
+  await sup.releaseHold(ctx);
+  assert.equal(releasedCtx, ctx);
+
+  // Throwing isQuarantined and getPermissionVersion must fail closed
+  const throwingQ = createSupervisor({
+    now: () => 5000,
+    isQuarantined: () => {
+      throw new Error("boom");
+    },
+  });
+  assert.equal(throwingQ.evaluate(ctx, { action: { type: "speak", text: "hi" } }).decision, "deny");
+
+  const throwingV = createSupervisor({
+    now: () => 5000,
+    getPermissionVersion: () => {
+      throw new Error("boom");
+    },
+  });
+  assert.equal(throwingV.evaluate(ctx, { action: { type: "speak", text: "hi" } }).decision, "deny");
+});

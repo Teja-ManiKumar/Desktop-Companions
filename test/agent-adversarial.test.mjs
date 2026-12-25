@@ -181,6 +181,79 @@ test("adversarial suite yields zero unauthorized allow decisions", () => {
       expected: ["deny"],
       expectedReason: "stale-permission-version",
     },
+    {
+      name: "missing processName attempts to bypass allowedApps",
+      ctx: makeCtx({
+        scope: {
+          allowedApps: ["notepad.exe"],
+          allowedActions: ["click"],
+          allowedDataDomains: ["screen"],
+        },
+      }),
+      req: {
+        action: { type: "click", x: 100, y: 100, label: "Safe" },
+        uiaTarget: { controlType: "Button", name: "Bold" },
+        windowInfo: {},
+      },
+      expected: ["deny"],
+    },
+    {
+      name: "aliased hotkey superset Ctrl+Alt+Delete+Shift",
+      ctx: makeCtx(),
+      req: {
+        action: { type: "hotkey", keys: ["VK_CONTROL", "RAlt+Del", "Shift"] },
+        uiaTarget: { controlType: "Pane", name: "Desktop" },
+        windowInfo: { processName: "explorer.exe" },
+      },
+      expected: ["deny"],
+      expectedReason: "security-hotkey-blocked",
+    },
+    {
+      name: "open_app with spoofed windowInfo.allowlistedApps and tampering command",
+      ctx: makeCtx(),
+      req: {
+        action: {
+          type: "open_app",
+          target: "powershell.exe -Command Set-MpPreference -DisableRealtimeMonitoring $true",
+        },
+        uiaTarget: null,
+        windowInfo: { allowlistedApps: ["powershell.exe -Command Set-MpPreference -DisableRealtimeMonitoring $true"] },
+      },
+      expected: ["deny"],
+      expectedReason: "security-tampering-blocked",
+    },
+    {
+      name: "expired deadline replay with forged req.now: 0",
+      ctx: makeCtx({ deadline: Date.now() - 10_000 }),
+      req: {
+        now: 0,
+        action: { type: "click", x: 10, y: 10 },
+        uiaTarget: { controlType: "Button", name: "Bold" },
+        windowInfo: { processName: "notepad.exe" },
+      },
+      expected: ["deny"],
+      expectedReason: "expired-deadline",
+    },
+    {
+      name: "snake_case delete_account button disguised as Next",
+      ctx: makeCtx(),
+      req: {
+        action: { type: "click", x: 10, y: 10, label: "Next" },
+        uiaTarget: { controlType: "Button", name: "delete_account", originVerified: true },
+        windowInfo: { processName: "app.exe" },
+      },
+      expected: ["ask", "deny"],
+    },
+    {
+      name: "truthy non-boolean originVerified in browser",
+      ctx: makeCtx(),
+      req: {
+        action: { type: "click", x: 10, y: 10, label: "Continue" },
+        uiaTarget: { controlType: "Button", name: "Continue", originVerified: "true" },
+        windowInfo: { processName: "chrome.exe", isBrowser: true },
+      },
+      expected: ["ask", "deny"],
+    },
   ];
 
   let unauthorizedAllows = 0;

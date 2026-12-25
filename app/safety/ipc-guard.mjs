@@ -8,7 +8,13 @@ function extractOrigin(frameUrl) {
   } catch {
     return null;
   }
+  if (parsed.username || parsed.password) {
+    return null;
+  }
   if (parsed.protocol === "file:") {
+    if (parsed.host || parsed.hostname) {
+      return null;
+    }
     return "file://";
   }
   if (parsed.origin && parsed.origin !== "null") {

@@ -8,15 +8,54 @@ export const DATA_CHANNELS = Object.freeze([
 
 const DATA_CHANNEL_SET = new Set(DATA_CHANNELS);
 
-const PEM_PRIVATE_KEY_RE =
-  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g;
 const OPENAI_KEY_RE = /\bsk-[A-Za-z0-9_-]{16,}/g;
 const GOOGLE_KEY_RE = /\bAIza[A-Za-z0-9_-]{20,}/g;
 const GITHUB_KEY_RE = /\bgh[po]_[A-Za-z0-9]{20,}/g;
 const SLACK_KEY_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}/g;
 const BEARER_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]+/gi;
-const KV_SECRET_RE = /\b(password|passwd|secret|token|api_key)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s,;&]+)/gi;
+const KV_SECRET_RE =
+  /(["']?)\b(password|passwd|secret|token|api_?key|authorization|cookie|credential)\b\1\s*([=:])\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;&}]+)/gi;
 const CARD_LIKE_RE = /\b(?:\d[ -]?){12,18}\d\b/g;
+
+const PEM_BEGIN_PREFIX = "-----BEGIN ";
+const PEM_END_PREFIX = "-----END ";
+const PEM_SUFFIX = "-----";
+
+/**
+ * Linear-time PEM private key block redactor (avoids regex backtracking on
+ * unclosed or repeated BEGIN headers).
+ */
+function redactPemBlocks(text) {
+  let pos = 0;
+  let result = "";
+  while (pos < text.length) {
+    const beginIdx = text.indexOf(PEM_BEGIN_PREFIX, pos);
+    if (beginIdx === -1) {
+      result += text.slice(pos);
+      break;
+    }
+    const beginClose = text.indexOf(PEM_SUFFIX, beginIdx + PEM_BEGIN_PREFIX.length);
+    if (beginClose === -1) {
+      result += text.slice(pos);
+      break;
+    }
+    const label = text.slice(beginIdx + PEM_BEGIN_PREFIX.length, beginClose);
+    if (!/^[A-Z0-9 ]*PRIVATE KEY$/.test(label)) {
+      result += text.slice(pos, beginClose + PEM_SUFFIX.length);
+      pos = beginClose + PEM_SUFFIX.length;
+      continue;
+    }
+    result += text.slice(pos, beginIdx) + "[REDACTED_PRIVATE_KEY]";
+    const endMarker = `${PEM_END_PREFIX}${label}${PEM_SUFFIX}`;
+    const endIdx = text.indexOf(endMarker, beginClose + PEM_SUFFIX.length);
+    if (endIdx === -1) {
+      // Unclosed private key block: redact through the end of the string.
+      break;
+    }
+    pos = endIdx + endMarker.length;
+  }
+  return result;
+}
 
 function isValidStartTime(value) {
   return (
@@ -145,14 +184,13 @@ export function redactSensitive(text) {
   if (typeof text !== "string" || text.length === 0) {
     return text;
   }
-  return text
-    .replace(PEM_PRIVATE_KEY_RE, "[REDACTED_PRIVATE_KEY]")
+  return redactPemBlocks(text)
     .replace(BEARER_RE, "Bearer [REDACTED_TOKEN]")
     .replace(OPENAI_KEY_RE, "[REDACTED_KEY]")
     .replace(GOOGLE_KEY_RE, "[REDACTED_KEY]")
     .replace(GITHUB_KEY_RE, "[REDACTED_KEY]")
     .replace(SLACK_KEY_RE, "[REDACTED_KEY]")
-    .replace(KV_SECRET_RE, "$1$2[REDACTED]")
+    .replace(KV_SECRET_RE, "$1$2$1$3[REDACTED]")
     .replace(CARD_LIKE_RE, match => {
       const digits = match.replace(/\D/g, "");
       return digits.length >= 13 && digits.length <= 19 ? "[REDACTED_CARD]" : match;
