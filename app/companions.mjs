@@ -16,6 +16,9 @@ import { createSettingsController } from "./settings/settings-controller.mjs";
 import { createSettingsWindow } from "./settings/window.mjs";
 import { createDeterministicRunner } from "./agent/deterministic-runner.mjs";
 import { createGoalStore } from "./agent/goals-store.mjs";
+import { createMemoryStore } from "./memory/store.mjs";
+import { createLocalLlmClient } from "./agent/local-llm.mjs";
+import { createTieredAssistant } from "./agent/tiered-assistant.mjs";
 import os from "node:os";
 import { Notification } from "electron";
 
@@ -105,7 +108,16 @@ let settingsController = null;
 let tier0Runner = null;
 let goalsStore = null;
 let goalsTimer = null;
+let memoryStore = null;
+let tieredAssistant = null;
 const EMERGENCY_SHORTCUT = "Ctrl+Alt+Shift+X";
+
+function ensureMemoryStore() {
+  if (!memoryStore) {
+    memoryStore = createMemoryStore(path.join(app.getPath("userData"), "memory.sqlite"));
+  }
+  return memoryStore;
+}
 
 function ensureGoalsStore() {
   if (!goalsStore) {
@@ -688,6 +700,23 @@ async function start() {
   const settingsCharacters = Array.from(names)
     .filter(([id]) => installed.has(id))
     .map(([id, name]) => ({ id, name }));
+  const localLlm = createLocalLlmClient({ defaultModel: "qwen3:0.6b", timeoutMs: 30_000 });
+  tieredAssistant = createTieredAssistant({
+    deterministicRunner: tier0Runner,
+    llmClient: localLlm,
+    isCapabilityEnabled: (id, cap) => runtimeHost.isEnabled(id, cap),
+    onEmbodiedState: (id, st) => {
+      if (id !== activeModel() || !preferences.visible || !actorReady || drag || menuOpen || action) return;
+      const motion = (characters.get(preferences.category) ?? manifest).animations;
+      if (st === "thinking" && Object.hasOwn(motion, "look") && motion.look?.loop !== true) playAction("look");
+      else if (st === "speaking" && Object.hasOwn(motion, "wave") && motion.wave?.loop !== true) playAction("wave");
+    },
+    getMemoryContext: (id, q) => {
+      if (!memoryStore) return "";
+      const hits = memoryStore.query(id, { text: q, includeShared: false, limit: 5 });
+      return hits.map(h => `- [${h.type}] ${h.key}: ${h.content}`).join("\n");
+    },
+  });
   settingsController = createSettingsController({
     runtimeHost,
     characters: settingsCharacters,
@@ -696,6 +725,17 @@ async function start() {
     allowedOrigins: new Set(["file://"]),
     onEmergencyStop: async () => { action = null; drag = null; setHit(false); tick(); },
     onTier0Command: (instanceId, text) => tier0Runner.run(instanceId, text),
+    onChat: (instanceId, text) => tieredAssistant.respond(instanceId, text),
+    memoryApi: {
+      list: (id, query) => ensureMemoryStore().query(id, { text: query || undefined, includeShared: false, limit: 50 }),
+      add: (id, entry) => ensureMemoryStore().put(id, { companionInstanceId: id, ...entry, provenance: { source: "user" } }),
+      remove: (id, memId) => ensureMemoryStore().remove(id, memId),
+      exportAll: id => ensureMemoryStore().exportAll(id),
+    },
+    goalsApi: {
+      list: id => ensureGoalsStore().list(id),
+      cancel: (id, goalId) => ensureGoalsStore().transition(id, goalId, "canceled"),
+    },
   });
   settingsWindow = createSettingsWindow({
     icon: appIcon,
@@ -826,6 +866,7 @@ else {
     clearInterval(timer);
     clearInterval(goalsTimer);
     try { goalsStore?.close(); } catch {}
+    try { memoryStore?.close(); } catch {}
     foreground?.close?.();
     globalShortcut.unregisterAll();
     if (runtimeHost && !quittingForCleanup) {

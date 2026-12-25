@@ -9,6 +9,14 @@ const CHANNELS = [
   "settings:restore-classic",
   "settings:emergency-stop",
   "settings:command",
+  "settings:chat",
+  "settings:memory-list",
+  "settings:memory-add",
+  "settings:memory-delete",
+  "settings:memory-export",
+  "settings:goals-list",
+  "settings:goals-cancel",
+  "settings:set-preferences",
 ];
 
 export function createSettingsWindow({ icon, controller, getActiveCharacter }) {

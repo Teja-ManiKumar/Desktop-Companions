@@ -52,6 +52,11 @@ export function createSettingsController({
   allowedOrigins = new Set(["file://"]),
   onEmergencyStop = async () => {},
   onTier0Command = null,
+  onChat = null,
+  memoryApi = null,
+  goalsApi = null,
+  getPrefs = () => ({ executionMode: "guide", quietHours: { enabled: false, start: 23, end: 7 } }),
+  setPrefs = () => ({}),
 } = {}) {
   let emergencyStopped = false;
   let lastNotice = null;
@@ -107,6 +112,63 @@ export function createSettingsController({
         typeof p.text === "string" && p.text.trim().length > 0 && p.text.length <= 240
           ? { ok: true }
           : { ok: false, error: "invalid-command-payload" },
+    },
+    "settings:chat": {
+      validate: p =>
+        isPlainObj(p) &&
+        typeof p.instanceId === "string" && p.instanceId.length > 0 &&
+        typeof p.text === "string" && p.text.trim().length > 0 && p.text.length <= 2000
+          ? { ok: true }
+          : { ok: false, error: "invalid-chat-payload" },
+    },
+    "settings:memory-list": {
+      validate: p =>
+        isPlainObj(p) && typeof p.instanceId === "string" && p.instanceId.length > 0 &&
+        (p.query === undefined || typeof p.query === "string")
+          ? { ok: true }
+          : { ok: false, error: "invalid-memory-query" },
+    },
+    "settings:memory-add": {
+      validate: p =>
+        isPlainObj(p) && typeof p.instanceId === "string" && p.instanceId.length > 0 &&
+        typeof p.key === "string" && p.key.trim().length > 0 && p.key.length <= 120 &&
+        typeof p.content === "string" && p.content.trim().length > 0 && p.content.length <= 2000 &&
+        (p.type === undefined || typeof p.type === "string")
+          ? { ok: true }
+          : { ok: false, error: "invalid-memory-add" },
+    },
+    "settings:memory-delete": {
+      validate: p =>
+        isPlainObj(p) && typeof p.instanceId === "string" && p.instanceId.length > 0 &&
+        typeof p.id === "string" && p.id.length > 0
+          ? { ok: true }
+          : { ok: false, error: "invalid-memory-delete" },
+    },
+    "settings:memory-export": {
+      validate: p =>
+        isPlainObj(p) && typeof p.instanceId === "string" && p.instanceId.length > 0
+          ? { ok: true }
+          : { ok: false, error: "invalid-memory-export" },
+    },
+    "settings:goals-list": {
+      validate: p =>
+        isPlainObj(p) && typeof p.instanceId === "string" && p.instanceId.length > 0
+          ? { ok: true }
+          : { ok: false, error: "invalid-goals-list" },
+    },
+    "settings:goals-cancel": {
+      validate: p =>
+        isPlainObj(p) && typeof p.instanceId === "string" && p.instanceId.length > 0 &&
+        typeof p.id === "string" && p.id.length > 0
+          ? { ok: true }
+          : { ok: false, error: "invalid-goals-cancel" },
+    },
+    "settings:set-preferences": {
+      validate: p =>
+        isPlainObj(p) && typeof p.instanceId === "string" && p.instanceId.length > 0 &&
+        isPlainObj(p.prefs)
+          ? { ok: true }
+          : { ok: false, error: "invalid-prefs-payload" },
     },
   };
 
@@ -334,6 +396,77 @@ export function createSettingsController({
             : `Not handled deterministically (${res.reason ?? "needs AI"})`,
         };
         return { ...res, snapshot: getSnapshot(payload.instanceId) };
+      }
+
+      case "settings:chat": {
+        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+          return { ok: false, reason: "unknown-character" };
+        }
+        if (!onChat) return { ok: false, reason: "chat-unavailable", snapshot: getSnapshot(payload.instanceId) };
+        const res = await onChat(payload.instanceId, payload.text);
+        return { ...res, snapshot: getSnapshot(payload.instanceId) };
+      }
+
+      case "settings:memory-list": {
+        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+          return { ok: false, reason: "unknown-character" };
+        }
+        if (!memoryApi) return { ok: true, items: [], snapshot: getSnapshot(payload.instanceId) };
+        return { ok: true, items: memoryApi.list(payload.instanceId, payload.query ?? ""), snapshot: getSnapshot(payload.instanceId) };
+      }
+
+      case "settings:memory-add": {
+        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+          return { ok: false, reason: "unknown-character" };
+        }
+        if (!runtimeHost.isEnabled(payload.instanceId, "memory")) {
+          return { ok: false, reason: "memory-disabled", snapshot: getSnapshot(payload.instanceId) };
+        }
+        if (!memoryApi) return { ok: false, reason: "memory-unavailable", snapshot: getSnapshot(payload.instanceId) };
+        const record = memoryApi.add(payload.instanceId, { type: payload.type || "semantic", key: payload.key, content: payload.content });
+        return { ok: true, record, items: memoryApi.list(payload.instanceId, ""), snapshot: getSnapshot(payload.instanceId) };
+      }
+
+      case "settings:memory-delete": {
+        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+          return { ok: false, reason: "unknown-character" };
+        }
+        if (!memoryApi) return { ok: false, reason: "memory-unavailable", snapshot: getSnapshot(payload.instanceId) };
+        const removed = memoryApi.remove(payload.instanceId, payload.id);
+        return { ok: true, removed, items: memoryApi.list(payload.instanceId, ""), snapshot: getSnapshot(payload.instanceId) };
+      }
+
+      case "settings:memory-export": {
+        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+          return { ok: false, reason: "unknown-character" };
+        }
+        const exported = memoryApi ? memoryApi.exportAll(payload.instanceId) : [];
+        return { ok: true, exported, snapshot: getSnapshot(payload.instanceId) };
+      }
+
+      case "settings:goals-list": {
+        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+          return { ok: false, reason: "unknown-character" };
+        }
+        return { ok: true, goals: goalsApi ? goalsApi.list(payload.instanceId) : [], snapshot: getSnapshot(payload.instanceId) };
+      }
+
+      case "settings:goals-cancel": {
+        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+          return { ok: false, reason: "unknown-character" };
+        }
+        if (!goalsApi) return { ok: false, reason: "goals-unavailable", snapshot: getSnapshot(payload.instanceId) };
+        const canceled = goalsApi.cancel(payload.instanceId, payload.id);
+        return { ok: true, canceled, goals: goalsApi.list(payload.instanceId), snapshot: getSnapshot(payload.instanceId) };
+      }
+
+      case "settings:set-preferences": {
+        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+          return { ok: false, reason: "unknown-character" };
+        }
+        const updated = setPrefs(payload.instanceId, payload.prefs);
+        lastNotice = { kind: "info", message: `Saved preferences for ${payload.instanceId}.` };
+        return { ok: true, prefs: updated ?? getPrefs(payload.instanceId), snapshot: getSnapshot(payload.instanceId) };
       }
 
       default:
