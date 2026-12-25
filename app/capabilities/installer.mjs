@@ -37,12 +37,19 @@ export function verifySha256(bytesOrBuffer, expectedHex) {
   if (typeof expectedHex !== "string" || !/^[0-9a-fA-F]{64}$/.test(expectedHex)) {
     return false;
   }
+  if (
+    typeof bytesOrBuffer !== "string" &&
+    !Buffer.isBuffer(bytesOrBuffer) &&
+    !ArrayBuffer.isView(bytesOrBuffer)
+  ) {
+    return false;
+  }
   const actual = createHash("sha256").update(bytesOrBuffer).digest();
   const expected = Buffer.from(expectedHex, "hex");
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
-export function createPackInstaller({ baseDir, verifySignature = () => true } = {}) {
+export function createPackInstaller({ baseDir, verifySignature = () => false } = {}) {
   const resolvedBase = path.resolve(baseDir);
 
   function recoverIncompleteInstalls() {
@@ -87,11 +94,16 @@ export function createPackInstaller({ baseDir, verifySignature = () => true } = 
       const targetPath = verifyArchiveEntryPath(entry.path, stageDir);
       const data = entry.data ?? entry.bytes ?? entry.content ?? Buffer.alloc(0);
       const buffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
-      const normalized = entry.path.replace(/\\/g, "/");
-      if (normalized === "manifest.json") {
+      if (path.relative(stageDir, targetPath).toLowerCase() === "manifest.json") {
         hasManifest = true;
         const manifest = JSON.parse(buffer.toString("utf8"));
-        if (manifest.version !== undefined && manifest.version !== version) {
+        if (manifest === null || typeof manifest !== "object" || Array.isArray(manifest)) {
+          throw new Error("Pack manifest.json must be a JSON object");
+        }
+        if (manifest.id !== id) {
+          throw new Error(`Pack manifest id mismatch: expected "${id}", got "${manifest.id}"`);
+        }
+        if (manifest.version !== version) {
           throw new Error(`Pack manifest version mismatch: expected "${version}", got "${manifest.version}"`);
         }
       }

@@ -128,7 +128,7 @@ export const DEFAULT_REGISTRY = Object.freeze({
       open_app: { dependencies: [], permissions: ["computer-control"] },
       deterministic_command: { dependencies: [], permissions: ["computer-control"] },
       saved_routine: { dependencies: [], permissions: ["computer-control"] },
-      visual_grounding: { dependencies: ["screen-vision"], permissions: ["computer-control", "screen-vision"] },
+      visual_grounding: { dependencies: ["screen-vision"], permissions: ["computer-control", "screen-capture"] },
       freeform_task: { anyOfDependencies: [["local-ai", "cloud-ai"]], permissions: ["computer-control"] },
     },
     platforms: ALL_PLATFORMS,

@@ -128,6 +128,14 @@ test("operation-specific dependencies allow deterministic actions without LLM or
   const visual = manager.resolveOperation("eve-1", "computer-control", "visual_grounding");
   assert.equal(visual.ok, false);
   assert.deepEqual(visual.missingDependencies, ["screen-vision"]);
+  assert.deepEqual(visual.missingPermissions, ["screen-capture"]);
+
+  const visionRes = await manager.enable("eve-1", "screen-vision", {
+    approvedPermissions: ["screen-capture"],
+    factory: () => ({ stop() {} }),
+  });
+  assert.equal(visionRes.ok, true);
+  assert.equal(manager.resolveOperation("eve-1", "computer-control", "visual_grounding").ok, true);
 
   const freeform = manager.resolveOperation("eve-1", "computer-control", "freeform_task");
   assert.equal(freeform.ok, false);
@@ -456,4 +464,300 @@ test("profile store persists per-instance profiles atomically and migrates legac
   afterDelete.load();
   assert.equal(afterDelete.getInstance("eve-1").preset, "classic");
   assert.equal(afterDelete.getInstance("eve-2").preset, "classic");
+});
+
+// --- Regression tests for review findings (Issues 1-9) ---
+
+test("external signal already aborted prevents factory call and resets state cleanly", async () => {
+  let calls = 0;
+  let unloads = 0;
+  const registry = makeInstalledRegistry();
+  const manager = createCapabilityManager({
+    registry,
+    onUnloadOwnedModel: async () => { unloads += 1; },
+  });
+  const ac = new AbortController();
+  ac.abort();
+
+  const res = await manager.enable("eve-1", "local-ai", {
+    signal: ac.signal,
+    factory: () => { calls += 1; return { stop() {} }; },
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.aborted, true);
+  assert.equal(calls, 0);
+  assert.equal(unloads, 0);
+  const state = manager.getState("eve-1", "local-ai");
+  assert.equal(state.runtimeState, "disabled");
+  assert.equal(state.desiredState, "disabled");
+});
+
+test("external signal aborting during factory disposes handle, resets state, and releases owned model hold", async () => {
+  const gate = deferred();
+  let disposed = false;
+  let unloads = 0;
+  const registry = makeInstalledRegistry();
+  const manager = createCapabilityManager({
+    registry,
+    onUnloadOwnedModel: async () => { unloads += 1; },
+  });
+  const ac = new AbortController();
+
+  const p = manager.enable("eve-1", "local-ai", {
+    signal: ac.signal,
+    factory: async () => {
+      await gate.promise;
+      return { dispose: () => { disposed = true; } };
+    },
+  });
+
+  await Promise.resolve();
+  await Promise.resolve();
+  ac.abort();
+  gate.resolve();
+
+  const res = await p;
+  assert.equal(res.ok, false);
+  assert.equal(res.aborted, true);
+  assert.equal(disposed, true);
+  assert.equal(unloads, 1);
+  const state = manager.getState("eve-1", "local-ai");
+  assert.equal(state.runtimeState, "disabled");
+  assert.equal(state.desiredState, "disabled");
+});
+
+test("queued enable cannot bypass revokePermission and does not leak permissions on failure", async () => {
+  const gate = deferred();
+  let firstDisposed = false;
+  let secondCalled = false;
+  const manager = createCapabilityManager({
+    onRevokeControl: async () => ({ confirmedStopped: true }),
+  });
+
+  const p1 = manager.enable("eve-1", "computer-control", {
+    approvedPermissions: ["computer-control"],
+    factory: async () => {
+      await gate.promise;
+      return { dispose: () => { firstDisposed = true; } };
+    },
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+
+  // Queue a second enable while first is awaiting factory
+  const p2 = manager.enable("eve-1", "computer-control", {
+    approvedPermissions: ["computer-control"],
+    factory: () => {
+      secondCalled = true;
+      return { stop() {} };
+    },
+  });
+
+  const revokePromise = manager.revokePermission("eve-1", "computer-control");
+  gate.resolve();
+
+  const [r1, r2] = await Promise.all([p1, p2, revokePromise]);
+  assert.equal(r1.ok, false);
+  assert.equal(r2.ok, false);
+  assert.equal(secondCalled, false);
+  assert.equal(manager.isEnabled("eve-1", "computer-control"), false);
+  assert.equal(manager.getState("eve-1", "computer-control").desiredState, "disabled");
+  assert.equal(firstDisposed, true);
+});
+
+test("suspend then disable unloads owned heavy model and concurrent disables unload exactly once", async () => {
+  const unloads = [];
+  const registry = makeInstalledRegistry();
+  const manager = createCapabilityManager({
+    registry,
+    onUnloadOwnedModel: async id => { unloads.push(id); },
+  });
+
+  await manager.enable("eve-1", "local-ai", { factory: () => ({ stop() {} }) });
+  await manager.suspend("eve-1", "local-ai");
+  assert.deepEqual(unloads, []);
+  await manager.disable("eve-1", "local-ai");
+  assert.deepEqual(unloads, ["local-ai"]);
+
+  // Concurrent disables from two instances unload exactly once
+  unloads.length = 0;
+  await manager.enable("eve-1", "local-ai", { factory: () => ({ stop() {} }) });
+  await manager.enable("eve-2", "local-ai", { factory: () => ({ stop() {} }) });
+  await Promise.all([
+    manager.disable("eve-1", "local-ai"),
+    manager.disable("eve-2", "local-ai"),
+  ]);
+  assert.deepEqual(unloads, ["local-ai"]);
+
+  // Failed factory on last holder releases hold and unloads once
+  unloads.length = 0;
+  const bad = await manager.enable("eve-1", "local-ai", {
+    factory: async () => { throw new Error("oom"); },
+  });
+  assert.equal(bad.ok, false);
+  assert.deepEqual(unloads, ["local-ai"]);
+});
+
+test("applyPreset preserves existing capabilities and permissions on validation or factory failure", async () => {
+  const stopped = [];
+  const registry = makeInstalledRegistry();
+  const manager = createCapabilityManager({ registry });
+
+  const initial = await manager.applyPreset("eve-1", "living", {
+    factories: {
+      "artificial-life": () => ({ stop: () => stopped.push("artificial-life") }),
+      "env-awareness": () => ({ stop: () => stopped.push("env-awareness") }),
+    },
+  });
+  assert.equal(initial.ok, true);
+
+  // Factory failure in target preset must keep living capabilities enabled
+  const failed = await manager.applyPreset("eve-1", "computer-agent", {
+    approvedPermissions: ["computer-control", "screen-capture"],
+    factories: {
+      "local-ai": () => ({ stop: () => stopped.push("local-ai") }),
+      "screen-vision": () => ({ stop: () => stopped.push("screen-vision") }),
+      "computer-control": () => { throw new Error("control init fail"); },
+    },
+  });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.failedCapability, "computer-control");
+  assert.deepEqual(failed.rolledBack, ["screen-vision", "local-ai"]);
+  assert.equal(manager.isEnabled("eve-1", "artificial-life"), true);
+  assert.equal(manager.isEnabled("eve-1", "env-awareness"), true);
+  assert.equal(manager.isEnabled("eve-1", "local-ai"), false);
+  assert.equal(manager.isEnabled("eve-1", "screen-vision"), false);
+
+  // Failed preset must not leak permissions into meta.approvedPermissions
+  assert.deepEqual(
+    manager.resolveEnable("eve-1", "screen-vision", []).missingPermissions,
+    ["screen-capture"],
+  );
+
+  // Pre-validation failure (missing permission) must also preserve living capabilities
+  const unpermitted = await manager.applyPreset("eve-1", "computer-agent", {
+    approvedPermissions: [],
+    factories: {},
+  });
+  assert.equal(unpermitted.ok, false);
+  assert.equal(manager.isEnabled("eve-1", "artificial-life"), true);
+  assert.equal(manager.isEnabled("eve-1", "env-awareness"), true);
+});
+
+test("suspend cancels a queued enable instead of short-circuiting", async () => {
+  let called = false;
+  const manager = createCapabilityManager();
+
+  const pEnable = manager.enable("eve-1", "env-awareness", {
+    factory: async () => {
+      called = true;
+      return { stop() {} };
+    },
+  });
+  const pSuspend = manager.suspend("eve-1", "env-awareness");
+  const [rEnable] = await Promise.all([pEnable, pSuspend]);
+  assert.equal(rEnable.ok, false);
+  assert.equal(called, false);
+  assert.equal(manager.getState("eve-1", "env-awareness").runtimeState, "suspended");
+  assert.equal(manager.getState("eve-1", "env-awareness").desiredState, "suspended");
+});
+
+test("suspend and disable cascade recursively through depth >= 2 reverse dependencies", async () => {
+  const registry = {
+    ...makeInstalledRegistry(),
+    "deep-child": {
+      id: "deep-child",
+      title: "Deep Child",
+      dependencies: ["proactive"],
+      platforms: ["win32", "darwin", "linux"],
+      permissions: [],
+      resourceClass: "none",
+      installStatus: "builtin",
+    },
+  };
+  const manager = createCapabilityManager({ registry });
+  assert.equal((await manager.enable("eve-1", "env-awareness", { factory: () => ({ stop() {} }) })).ok, true);
+  assert.equal((await manager.enable("eve-1", "proactive", { factory: () => ({ stop() {} }) })).ok, true);
+  assert.equal((await manager.enable("eve-1", "deep-child", { factory: () => ({ stop() {} }) })).ok, true);
+
+  await manager.suspend("eve-1", "env-awareness");
+  assert.equal(manager.getState("eve-1", "env-awareness").runtimeState, "suspended");
+  assert.equal(manager.getState("eve-1", "proactive").runtimeState, "suspended");
+  assert.equal(manager.getState("eve-1", "deep-child").runtimeState, "suspended");
+});
+
+test("onRevokeControl fails closed into quarantine on empty object or non-true confirmation", async () => {
+  const manager = createCapabilityManager({
+    onRevokeControl: async () => ({}),
+  });
+  await manager.enable("eve-1", "computer-control", {
+    approvedPermissions: ["computer-control"],
+    factory: () => ({ stop() {} }),
+  });
+  await manager.revokePermission("eve-1", "computer-control");
+  assert.equal(manager.isQuarantined("eve-1"), true);
+});
+
+test("pack installer fails closed without verifySignature, validates manifest id/case/type, and guards verifySha256", async t => {
+  const baseDir = mkdtempSync(path.join(os.tmpdir(), "dc-pack-sec-"));
+  t.after(() => rmSync(baseDir, { recursive: true, force: true }));
+  const payload = Buffer.from("signed-pack");
+  const goodHash = createHash("sha256").update(payload).digest("hex");
+
+  assert.equal(verifySha256(null, goodHash), false);
+  assert.equal(verifySha256(undefined, goodHash), false);
+  assert.equal(verifySha256(12345, goodHash), false);
+
+  const defaultInstaller = createPackInstaller({ baseDir });
+  await assert.rejects(() => defaultInstaller.installPack({
+    id: "local-model",
+    version: "1.0.0",
+    expectedSha256: goodHash,
+    bytes: payload,
+    entries: [{ path: "model.bin", data: payload }],
+  }), /signature/i);
+
+  const installer = createPackInstaller({
+    baseDir,
+    verifySignature: ({ signature }) => signature === "ok",
+  });
+
+  // Relative ./manifest.json with mismatched id
+  await assert.rejects(() => installer.installPack({
+    id: "local-model",
+    version: "1.0.0",
+    expectedSha256: goodHash,
+    bytes: payload,
+    entries: [{ path: "./manifest.json", data: Buffer.from(JSON.stringify({ id: "wrong-id", version: "1.0.0" })) }],
+    signature: "ok",
+  }), /id/i);
+
+  // Uppercase MANIFEST.JSON with mismatched version
+  await assert.rejects(() => installer.installPack({
+    id: "local-model",
+    version: "1.0.0",
+    expectedSha256: goodHash,
+    bytes: payload,
+    entries: [{ path: "MANIFEST.JSON", data: Buffer.from(JSON.stringify({ id: "local-model", version: "9.9.9" })) }],
+    signature: "ok",
+  }), /version/i);
+
+  // Non-object manifest JSON
+  await assert.rejects(() => installer.installPack({
+    id: "local-model",
+    version: "1.0.0",
+    expectedSha256: goodHash,
+    bytes: payload,
+    entries: [{ path: "manifest.json", data: Buffer.from("null") }],
+    signature: "ok",
+  }), /object/i);
+
+  await assert.rejects(() => installer.installPack({
+    id: "local-model",
+    version: "1.0.0",
+    expectedSha256: goodHash,
+    bytes: payload,
+    entries: [{ path: "manifest.json", data: Buffer.from("[]") }],
+    signature: "ok",
+  }), /object/i);
 });

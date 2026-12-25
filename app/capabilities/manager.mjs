@@ -36,6 +36,8 @@ export function createCapabilityManager({
   const instanceMeta = new Map();
   const records = new Map();
   const queues = new Map();
+  const modelHolders = new Map();
+  const unloadQueues = new Map();
 
   function recordKey(instanceId, capabilityId) {
     return `${instanceId}\0${capabilityId}`;
@@ -83,6 +85,43 @@ export function createCapabilityManager({
     return next;
   }
 
+  function addModelHold(instanceId, capabilityId) {
+    const entry = getRegistryEntry(registry, capabilityId);
+    if (!entry || entry.resourceClass !== "heavy") {
+      return;
+    }
+    let holders = modelHolders.get(capabilityId);
+    if (!holders) {
+      holders = new Set();
+      modelHolders.set(capabilityId, holders);
+    }
+    holders.add(instanceId);
+  }
+
+  function hasModelHold(instanceId, capabilityId) {
+    return modelHolders.get(capabilityId)?.has(instanceId) ?? false;
+  }
+
+  function releaseModelHoldAndMaybeUnload(instanceId, capabilityId) {
+    const entry = getRegistryEntry(registry, capabilityId);
+    if (!entry || entry.resourceClass !== "heavy") {
+      return Promise.resolve();
+    }
+    const previous = unloadQueues.get(capabilityId) ?? Promise.resolve();
+    const next = previous.then(async () => {
+      const holders = modelHolders.get(capabilityId);
+      if (!holders || !holders.has(instanceId)) {
+        return;
+      }
+      holders.delete(instanceId);
+      if (holders.size === 0 && modelOwnership(capabilityId) === "app-owned") {
+        await onUnloadOwnedModel(capabilityId);
+      }
+    });
+    unloadQueues.set(capabilityId, next.catch(() => {}));
+    return next;
+  }
+
   function getEffectivePermissions(instanceId, extraPermissions) {
     const meta = getMeta(instanceId);
     const perms = new Set(meta.approvedPermissions);
@@ -103,33 +142,45 @@ export function createCapabilityManager({
     return getRecord(instanceId, capabilityId).runtimeState === "enabled";
   }
 
-  function countOtherActiveHolders(instanceId, capabilityId) {
-    let count = 0;
-    for (const record of records.values()) {
-      if (
-        record.capabilityId === capabilityId &&
-        record.instanceId !== instanceId &&
-        (record.runtimeState === "enabled" || record.runtimeState === "starting")
-      ) {
-        count += 1;
+  function collectHardReverseDependents(capabilityId) {
+    const ordered = [];
+    const visited = new Set([capabilityId]);
+    const queue = [capabilityId];
+
+    while (queue.length > 0) {
+      const current = queue.shift();
+      for (const [depId, depEntry] of registryEntries(registry)) {
+        if (!visited.has(depId) && (depEntry.dependencies ?? []).includes(current)) {
+          visited.add(depId);
+          ordered.push(depId);
+          queue.push(depId);
+        }
       }
     }
-    return count;
+    return ordered;
   }
 
-  function checkRequirements(instanceId, entry, requirements, approvedPermissions, { checkQuarantine = false } = {}) {
+  function checkRequirements(
+    instanceId,
+    entry,
+    requirements,
+    approvedPermissions,
+    { checkQuarantine = false, assumedEnabled = null } = {},
+  ) {
     const perms = getEffectivePermissions(instanceId, approvedPermissions);
     const missingDependencies = [];
     const missingAnyOf = [];
     const missingPermissions = [];
 
+    const isCapReady = dep => isEnabled(instanceId, dep) || (assumedEnabled?.has(dep) ?? false);
+
     for (const dep of requirements.dependencies ?? []) {
-      if (!isEnabled(instanceId, dep)) {
+      if (!isCapReady(dep)) {
         missingDependencies.push(dep);
       }
     }
     for (const group of requirements.anyOfDependencies ?? []) {
-      if (!group.some(dep => isEnabled(instanceId, dep))) {
+      if (!group.some(isCapReady)) {
         missingAnyOf.push([...group]);
       }
     }
@@ -165,7 +216,7 @@ export function createCapabilityManager({
     return result;
   }
 
-  function resolveEnable(instanceId, capabilityId, approvedPermissions = []) {
+  function resolveEnable(instanceId, capabilityId, approvedPermissions = [], options) {
     const entry = getRegistryEntry(registry, capabilityId);
     if (!entry) {
       return {
@@ -178,7 +229,10 @@ export function createCapabilityManager({
         unknownCapability: true,
       };
     }
-    return checkRequirements(instanceId, entry, entry, approvedPermissions, { checkQuarantine: true });
+    return checkRequirements(instanceId, entry, entry, approvedPermissions, {
+      checkQuarantine: true,
+      assumedEnabled: options?.assumedEnabled ?? null,
+    });
   }
 
   function resolveOperation(instanceId, capabilityId, operationId, approvedPermissions) {
@@ -210,7 +264,6 @@ export function createCapabilityManager({
   }
 
   async function teardownRecord(record, targetState, myGen) {
-    const wasActive = record.activeHandle !== null || record.runtimeState === "enabled";
     const handle = record.activeHandle;
     const shouldStopHandle = handle !== null && record.handleGeneration <= myGen;
 
@@ -228,8 +281,6 @@ export function createCapabilityManager({
     if (record.generation === myGen) {
       record.runtimeState = targetState;
     }
-
-    return wasActive && shouldStopHandle;
   }
 
   function enable(instanceId, capabilityId, { approvedPermissions = [], factory, signal } = {}) {
@@ -244,9 +295,8 @@ export function createCapabilityManager({
     }
 
     const meta = getMeta(instanceId);
-    for (const perm of approvedPermissions) {
-      meta.approvedPermissions.add(perm);
-    }
+    const expectedPermissionVersion = meta.permissionVersion;
+    const entry = getRegistryEntry(registry, capabilityId);
 
     record.generation += 1;
     const myGen = record.generation;
@@ -255,6 +305,22 @@ export function createCapabilityManager({
     return enqueue(instanceId, capabilityId, async () => {
       if (record.generation !== myGen) {
         return { ok: false, stale: true };
+      }
+
+      if (meta.permissionVersion !== expectedPermissionVersion) {
+        record.desiredState = "disabled";
+        if (record.activeHandle === null) {
+          record.runtimeState = "disabled";
+        }
+        await releaseModelHoldAndMaybeUnload(instanceId, capabilityId);
+        return { ok: false, permissionRevoked: true };
+      }
+
+      if (signal?.aborted) {
+        record.desiredState = "disabled";
+        record.runtimeState = "disabled";
+        await releaseModelHoldAndMaybeUnload(instanceId, capabilityId);
+        return { ok: false, aborted: true };
       }
 
       const recheck = resolveEnable(instanceId, capabilityId, approvedPermissions);
@@ -266,15 +332,12 @@ export function createCapabilityManager({
       const controller = new AbortController();
       const onExternalAbort = () => controller.abort();
       if (signal) {
-        if (signal.aborted) {
-          controller.abort();
-        } else {
-          signal.addEventListener("abort", onExternalAbort, { once: true });
-        }
+        signal.addEventListener("abort", onExternalAbort, { once: true });
       }
       record.abortController = controller;
       record.runtimeState = "starting";
       record.lastError = null;
+      addModelHold(instanceId, capabilityId);
 
       try {
         const handle = factory
@@ -282,13 +345,44 @@ export function createCapabilityManager({
               instanceId,
               capabilityId,
               signal: controller.signal,
-              permissionVersion: meta.permissionVersion,
+              permissionVersion: expectedPermissionVersion,
             })
           : null;
 
-        if (record.generation !== myGen || controller.signal.aborted) {
+        if (record.generation !== myGen) {
           await disposeHandle(handle);
           return { ok: false, stale: true };
+        }
+
+        if (controller.signal.aborted) {
+          await disposeHandle(handle);
+          record.desiredState = "disabled";
+          record.runtimeState = "disabled";
+          await releaseModelHoldAndMaybeUnload(instanceId, capabilityId);
+          return { ok: false, aborted: true };
+        }
+
+        if (meta.permissionVersion !== expectedPermissionVersion) {
+          await disposeHandle(handle);
+          record.desiredState = "disabled";
+          record.runtimeState = "disabled";
+          await releaseModelHoldAndMaybeUnload(instanceId, capabilityId);
+          return { ok: false, permissionRevoked: true };
+        }
+
+        const postCheck = resolveEnable(instanceId, capabilityId, approvedPermissions);
+        if (!postCheck.ok) {
+          await disposeHandle(handle);
+          record.desiredState = "disabled";
+          record.runtimeState = "disabled";
+          await releaseModelHoldAndMaybeUnload(instanceId, capabilityId);
+          return postCheck;
+        }
+
+        for (const perm of entry.permissions ?? []) {
+          if (approvedPermissions.includes(perm)) {
+            meta.approvedPermissions.add(perm);
+          }
         }
 
         record.activeHandle = handle ?? {};
@@ -301,8 +395,15 @@ export function createCapabilityManager({
         }
         record.activeHandle = null;
         record.handleGeneration = 0;
+        if (controller.signal.aborted) {
+          record.desiredState = "disabled";
+          record.runtimeState = "disabled";
+          await releaseModelHoldAndMaybeUnload(instanceId, capabilityId);
+          return { ok: false, aborted: true };
+        }
         record.runtimeState = "error";
         record.lastError = error;
+        await releaseModelHoldAndMaybeUnload(instanceId, capabilityId);
         return { ok: false, error };
       } finally {
         if (signal) {
@@ -315,30 +416,61 @@ export function createCapabilityManager({
     });
   }
 
-  function suspend(instanceId, capabilityId) {
-    const record = getRecord(instanceId, capabilityId);
-    if (record.runtimeState === "suspended" || record.runtimeState === "disabled") {
+  function suspendInternal(instanceId, capabilityId, visited) {
+    if (visited.has(capabilityId)) {
       return Promise.resolve({ ok: true, idempotent: true });
     }
+    visited.add(capabilityId);
+
+    const record = getRecord(instanceId, capabilityId);
+    if (
+      (record.runtimeState === "suspended" || record.runtimeState === "disabled") &&
+      record.desiredState !== "enabled"
+    ) {
+      return Promise.resolve({ ok: true, idempotent: true });
+    }
+
     record.generation += 1;
     const myGen = record.generation;
+    record.desiredState = "suspended";
     if (record.abortController) {
       record.abortController.abort();
     }
 
     return enqueue(instanceId, capabilityId, async () => {
       await teardownRecord(record, "suspended", myGen);
+
+      if (record.generation === myGen) {
+        for (const depId of collectHardReverseDependents(capabilityId)) {
+          if (visited.has(depId)) {
+            continue;
+          }
+          const depRecord = getRecord(instanceId, depId);
+          if (
+            depRecord.desiredState === "enabled" ||
+            depRecord.runtimeState === "enabled" ||
+            depRecord.runtimeState === "starting"
+          ) {
+            await suspendInternal(instanceId, depId, visited);
+          }
+        }
+      }
+
       return { ok: true };
     });
   }
 
+  function suspend(instanceId, capabilityId) {
+    return suspendInternal(instanceId, capabilityId, new Set());
+  }
+
   function disable(instanceId, capabilityId) {
     const record = getRecord(instanceId, capabilityId);
-    const entry = getRegistryEntry(registry, capabilityId);
     const wasIdle =
       record.runtimeState === "disabled" &&
       record.desiredState === "disabled" &&
-      record.activeHandle === null;
+      record.activeHandle === null &&
+      !hasModelHold(instanceId, capabilityId);
 
     if (wasIdle) {
       return Promise.resolve({ ok: true, idempotent: true });
@@ -352,27 +484,24 @@ export function createCapabilityManager({
     }
 
     return enqueue(instanceId, capabilityId, async () => {
-      const stoppedActive = await teardownRecord(record, "disabled", myGen);
+      await teardownRecord(record, "disabled", myGen);
 
       if (record.generation === myGen) {
-        for (const [depId, depEntry] of registryEntries(registry)) {
-          if ((depEntry.dependencies ?? []).includes(capabilityId)) {
-            const depRecord = getRecord(instanceId, depId);
-            if (depRecord.runtimeState === "enabled" || depRecord.runtimeState === "starting") {
-              await suspend(instanceId, depId);
-            }
+        const visited = new Set([capabilityId]);
+        for (const depId of collectHardReverseDependents(capabilityId)) {
+          if (visited.has(depId)) {
+            continue;
+          }
+          const depRecord = getRecord(instanceId, depId);
+          if (
+            depRecord.desiredState === "enabled" ||
+            depRecord.runtimeState === "enabled" ||
+            depRecord.runtimeState === "starting"
+          ) {
+            await suspendInternal(instanceId, depId, visited);
           }
         }
-      }
-
-      if (
-        stoppedActive &&
-        entry &&
-        entry.resourceClass === "heavy" &&
-        countOtherActiveHolders(instanceId, capabilityId) === 0 &&
-        modelOwnership(capabilityId) === "app-owned"
-      ) {
-        await onUnloadOwnedModel(capabilityId);
+        await releaseModelHoldAndMaybeUnload(instanceId, capabilityId);
       }
 
       return { ok: true };
@@ -394,7 +523,13 @@ export function createCapabilityManager({
     for (const [capId, entry] of registryEntries(registry)) {
       if ((entry.permissions ?? []).includes(permission)) {
         const rec = getRecord(instanceId, capId);
-        if (rec.runtimeState === "enabled" || rec.runtimeState === "starting" || rec.runtimeState === "suspended") {
+        if (
+          rec.desiredState === "enabled" ||
+          rec.runtimeState === "enabled" ||
+          rec.runtimeState === "starting" ||
+          rec.runtimeState === "suspended" ||
+          rec.runtimeState === "stopping"
+        ) {
           await disable(instanceId, capId);
         }
       }
@@ -406,7 +541,7 @@ export function createCapabilityManager({
           permission,
           permissionVersion: meta.permissionVersion,
         });
-        if (!result || result.confirmedStopped === false) {
+        if (result?.confirmedStopped !== true) {
           meta.quarantined = true;
         }
       } catch {
@@ -455,21 +590,29 @@ export function createCapabilityManager({
       };
     }
 
+    const meta = getMeta(instanceId);
+    const expectedPermissionVersion = meta.permissionVersion;
     const target = PRESETS[presetId];
     const targetSet = new Set(target);
+    const orderedTarget = orderCapabilities(target);
 
-    const toDisable = [];
-    for (const [capId] of registryEntries(registry)) {
-      const rec = getRecord(instanceId, capId);
-      if (!targetSet.has(capId) && (rec.runtimeState === "enabled" || rec.runtimeState === "suspended" || rec.runtimeState === "starting")) {
-        toDisable.push(capId);
+    // Pre-validate all target capabilities before disabling or starting anything.
+    for (const capId of orderedTarget) {
+      const check = resolveEnable(instanceId, capId, approvedPermissions, {
+        assumedEnabled: targetSet,
+      });
+      if (!check.ok) {
+        return {
+          ok: false,
+          failedCapability: capId,
+          error: new Error(`Failed to enable "${capId}"`),
+          details: check,
+          rolledBack: [],
+        };
       }
     }
-    for (const capId of toDisable) {
-      await disable(instanceId, capId);
-    }
 
-    const orderedTarget = orderCapabilities(target);
+    const previousPerms = new Set(meta.approvedPermissions);
     const started = [];
 
     for (const capId of orderedTarget) {
@@ -486,6 +629,9 @@ export function createCapabilityManager({
           await disable(instanceId, startedId);
           rolledBack.push(startedId);
         }
+        if (meta.permissionVersion === expectedPermissionVersion) {
+          meta.approvedPermissions = previousPerms;
+        }
         return {
           ok: false,
           failedCapability: capId,
@@ -497,11 +643,50 @@ export function createCapabilityManager({
       started.push(capId);
     }
 
+    const toDisable = [];
+    for (const [capId] of registryEntries(registry)) {
+      const rec = getRecord(instanceId, capId);
+      if (
+        !targetSet.has(capId) &&
+        (rec.desiredState === "enabled" ||
+          rec.runtimeState === "enabled" ||
+          rec.runtimeState === "suspended" ||
+          rec.runtimeState === "starting")
+      ) {
+        toDisable.push(capId);
+      }
+    }
+    for (const capId of toDisable) {
+      await disable(instanceId, capId);
+    }
+
+    if (meta.permissionVersion === expectedPermissionVersion) {
+      const neededPerms = new Set();
+      for (const capId of targetSet) {
+        const entry = getRegistryEntry(registry, capId);
+        for (const perm of entry?.permissions ?? []) {
+          neededPerms.add(perm);
+        }
+      }
+      const nextPerms = new Set();
+      for (const perm of previousPerms) {
+        if (neededPerms.has(perm)) {
+          nextPerms.add(perm);
+        }
+      }
+      for (const perm of approvedPermissions) {
+        if (neededPerms.has(perm)) {
+          nextPerms.add(perm);
+        }
+      }
+      meta.approvedPermissions = nextPerms;
+    }
+
     if (profiles) {
       profiles.setInstance(instanceId, {
         preset: presetId,
         desiredCapabilities: [...target],
-        approvedPermissions: [...approvedPermissions],
+        approvedPermissions: [...meta.approvedPermissions],
       });
     }
 
