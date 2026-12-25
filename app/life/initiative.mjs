@@ -63,12 +63,16 @@ export function shouldInitiate(
       ? cooldownMs
       : 10 * 60_000;
 
+  const nowMs = now instanceof Date ? now.getTime() : now;
+  const lastInitiatedMs =
+    lastInitiatedAt instanceof Date ? lastInitiatedAt.getTime() : lastInitiatedAt;
+
   if (
-    typeof lastInitiatedAt === "number" &&
-    Number.isFinite(lastInitiatedAt) &&
-    typeof now === "number" &&
-    Number.isFinite(now) &&
-    now - lastInitiatedAt < safeCooldown
+    typeof lastInitiatedMs === "number" &&
+    Number.isFinite(lastInitiatedMs) &&
+    typeof nowMs === "number" &&
+    Number.isFinite(nowMs) &&
+    nowMs - lastInitiatedMs < safeCooldown
   ) {
     return { initiate: false, suppressedBy: "cooldown" };
   }

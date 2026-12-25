@@ -176,14 +176,16 @@ export function stepLifecycle(
       nextSleepingSinceMs = safeNow;
       nextRestingSinceMs = null;
     }
-  } else if (activeGoalCount > 0 && prev.state !== "speaking" && prev.state !== "waiting") {
-    nextState = "working";
-  } else if (effectiveIdleMs >= idleRestMs) {
-    nextState = "resting";
-    nextRestingSinceMs = safeNow;
-  } else if (inSleepWindow && prev.drives.energy <= 0.3 && effectiveIdleMs >= idleRestMs * 0.5) {
-    nextState = "resting";
-    nextRestingSinceMs = safeNow;
+  } else if (prev.state !== "speaking" && prev.state !== "waiting") {
+    if (activeGoalCount > 0) {
+      nextState = "working";
+    } else if (effectiveIdleMs >= idleRestMs) {
+      nextState = "resting";
+      nextRestingSinceMs = safeNow;
+    } else if (inSleepWindow && prev.drives.energy <= 0.3 && effectiveIdleMs >= idleRestMs * 0.5) {
+      nextState = "resting";
+      nextRestingSinceMs = safeNow;
+    }
   }
 
   let { curiosity, energy, focus, socialDrive } = prev.drives;

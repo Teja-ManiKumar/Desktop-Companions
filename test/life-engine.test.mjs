@@ -263,6 +263,31 @@ describe("lifecycle", () => {
     }
   });
 
+  it("keeps speaking and waiting states from dropping into resting during prolonged inactivity", () => {
+    const personality = getPersonality("eve");
+    for (const activeState of ["speaking", "waiting"]) {
+      const next = stepLifecycle(
+        {
+          state: activeState,
+          drives: createDriveVector({ energy: 0.25 }),
+          sinceMs: 0,
+          lastTickMs: 0,
+          idleMs: personality.idleRestMs * 3,
+          sleepReason: null,
+        },
+        {
+          now: 1_000,
+          dtMs: 1_000,
+          idleMs: personality.idleRestMs * 3,
+          localHour: 23,
+          personality,
+          userActive: false,
+        },
+      );
+      assert.equal(next.state, activeState);
+    }
+  });
+
   it("round-trips serializeLifeState / deserializeLifeState and recovers from corruption", () => {
     const original = {
       state: "observing",
@@ -392,6 +417,29 @@ describe("initiative (hard overrides beat utility scores)", () => {
     assert.deepEqual(res, { initiate: false, suppressedBy: "cooldown" });
   });
 
+  it("enforces cooldown identically when now or lastInitiatedAt are Date instances", () => {
+    const resDateNow = shouldInitiate(highDriveCandidate, {
+      now: new Date(noon),
+      lastInitiatedAt: noon - 60_000,
+      cooldownMs: 10 * 60_000,
+    });
+    assert.deepEqual(resDateNow, { initiate: false, suppressedBy: "cooldown" });
+
+    const resBothDates = shouldInitiate(highDriveCandidate, {
+      now: new Date(noon),
+      lastInitiatedAt: new Date(noon - 60_000),
+      cooldownMs: 10 * 60_000,
+    });
+    assert.deepEqual(resBothDates, { initiate: false, suppressedBy: "cooldown" });
+
+    const resExpiredDate = shouldInitiate(highDriveCandidate, {
+      now: new Date(noon),
+      lastInitiatedAt: new Date(noon - 15 * 60_000),
+      cooldownMs: 10 * 60_000,
+    });
+    assert.deepEqual(resExpiredDate, { initiate: true });
+  });
+
   it("blocks below threshold and allows when all gates clear", () => {
     assert.deepEqual(
       shouldInitiate({ salience: 0.4, socialDrive: 1.0 }, { now: noon, threshold: 0.65 }),
@@ -486,6 +534,26 @@ describe("behavior engine", () => {
     assert.equal(bigShift.behavior, "observe_quietly");
   });
 
+  it("penalizes repeated behaviors in scoreBehaviors via recentHistory", () => {
+    const engine = createBehaviorEngine();
+    const drives = createDriveVector({ curiosity: 0.75, energy: 0.75, focus: 0.25, socialDrive: 0.5 });
+    const context = { lifeState: "idle", idleMs: 15_000, activeGoalCount: 0 };
+    const personality = getPersonality("eve");
+
+    const fresh = engine.scoreBehaviors({ drives, context, personality, recentHistory: [] });
+    const repeated = engine.scoreBehaviors({
+      drives,
+      context,
+      personality,
+      recentHistory: ["explore_desktop", "explore_desktop", "explore_desktop"],
+    });
+    const getScore = (list, id) => list.find((item) => item.id === id).score;
+    assert.ok(
+      getScore(repeated, "explore_desktop") < getScore(fresh, "explore_desktop"),
+      "repeated behavior score should be reduced by history penalty",
+    );
+  });
+
   it("enforces priority tree order: emergency_stop > user_interaction > confirm_pending > goal_update > utility_selected", () => {
     const engine = createBehaviorEngine();
     const drives = createDriveVector({ curiosity: 1, energy: 1, focus: 0, socialDrive: 1 });
@@ -557,6 +625,17 @@ describe("expression", () => {
     });
     assert.notEqual(second.clip, first.clip);
     assert.ok(Object.hasOwn(characters.get("eve").animations, second.clip));
+  });
+
+  it("keeps sleeping character on sleep clip even when sleep is in recentClips", () => {
+    const personality = getPersonality("eve");
+    const expr = resolveExpression({
+      characterId: "eve",
+      lifeState: "sleeping",
+      personality,
+      recentClips: ["sleep"],
+    });
+    assert.equal(expr.clip, "sleep");
   });
 
   it("falls back cleanly to idle for unknown character IDs", () => {

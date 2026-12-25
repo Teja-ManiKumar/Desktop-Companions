@@ -59,7 +59,7 @@ function candidatesForState(lifeState, preferred) {
   switch (lifeState) {
     case "sleeping":
       return {
-        clips: [preferred.sleep, "sleep", "idle"],
+        clips: [preferred.sleep, "sleep"],
         gazeMode: "closed",
         bubbleHint: "zzz",
       };
