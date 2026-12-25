@@ -11,6 +11,7 @@ import { downloadSize, installedModel, installModel } from "./model-library.mjs"
 import { createDownloads } from "./library/downloads.mjs";
 import { createLibraryWindow } from "./library/window.mjs";
 import { characters } from "./characters.mjs";
+import { createRuntimeHost } from "./capabilities/runtime-host.mjs";
 
 prepareDesktop(app);
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -92,6 +93,7 @@ let returnSpot = null;
 let nextSwing = 0;
 let windowSeat = null;
 let seatSample = -Infinity;
+let runtimeHost = null;
 
 function cancelWeb() {
   flight = returnSpot = windowSeat = null;
@@ -437,6 +439,7 @@ function useModel(id) {
   if (id !== activeModel() || !preferences.visible) {
     select(characters.has(id) ? { category: id } : { category: "spider-man", model: id });
   }
+  runtimeHost?.setActiveCharacter(activeModel());
   library.publish();
 }
 
@@ -533,6 +536,34 @@ function showMenu() {
       type: "radio", checked: percent === preferences.size, click: () => changeSize(percent),
     })) },
     { label: "Companion library…", click: library.open },
+    ...(runtimeHost ? [{
+      label: "Capabilities (" + (names.get(activeModel()) ?? activeModel()) + ")",
+      submenu: [
+        {
+          label: "Classic Companion (default)",
+          type: "checkbox",
+          checked: !runtimeHost.describeCapabilities(activeModel()).some(c => c.enabled),
+          click: async () => {
+            const id = activeModel();
+            for (const c of runtimeHost.describeCapabilities(id)) {
+              if (c.enabled) await runtimeHost.toggleCapability(id, c.id, false);
+            }
+          },
+        },
+        { type: "separator" },
+        ...runtimeHost.describeCapabilities(activeModel()).map(cap => ({
+          label: cap.id === "artificial-life"
+            ? "Artificial Life (no LLM)"
+            : cap.title + (cap.supported ? "" : " (unsupported OS)"),
+          type: "checkbox",
+          checked: cap.enabled,
+          enabled: cap.supported && cap.id === "artificial-life",
+          click: () => {
+            void runtimeHost.toggleCapability(activeModel(), cap.id, !cap.enabled);
+          },
+        })),
+      ],
+    }] : []),
     { label: "Choose companion", submenu: [
       ...(pending ? [{
         label: `Cancel download · ${names.get(pending.ids[0])} (${pending.percent}%)`,
@@ -563,6 +594,23 @@ async function start() {
   });
   readTaskbars = observeTaskbars(screen);
   foreground = observeForeground(screen);
+  runtimeHost = createRuntimeHost({
+    userDataDir: app.getPath("userData"),
+    platform: process.platform,
+    readIdleMs: () => Math.max(0, performance.now() - pointerMovedAt),
+    readUserActive: () => performance.now() - pointerMovedAt < 10_000,
+    onClip: (instanceId, clip) => {
+      if (instanceId !== activeModel() || !preferences.visible || !actorReady || drag || menuOpen || action) return;
+      const motion = (characters.get(preferences.category) ?? manifest).animations;
+      if (clip && clip !== "idle" && motion?.[clip]) {
+        playAction(clip);
+      }
+    },
+    onError: (instanceId, capId, err) => {
+      console.warn(`Optional capability ${capId} (${instanceId}) error:`, err?.message ?? err);
+    },
+  });
+  runtimeHost.setActiveCharacter(activeModel());
   win = new BrowserWindow({
     ...size, show: false, frame: false, transparent: true, skipTaskbar: true,
     ...(process.platform === "darwin" ? { type: "panel" } : {}),
@@ -675,6 +723,6 @@ else {
   });
   app.on("activate", reopen);
   app.on("window-all-closed", () => {});
-  app.on("before-quit", () => { downloads?.cancel(); clearInterval(timer); foreground?.close?.(); globalShortcut.unregisterAll(); });
+  app.on("before-quit", () => { downloads?.cancel(); clearInterval(timer); foreground?.close?.(); void runtimeHost?.dispose(); globalShortcut.unregisterAll(); });
   void app.whenReady().then(start).catch(error => { console.error(error); app.quit(); });
 }

@@ -46,6 +46,11 @@ Use Windows, macOS or Linux with Node.js 22.12 or later and npm. The [starter so
 git clone --depth 1 --single-branch --branch main https://github.com/Companions-coder/Desktop-Companions.git
 cd Desktop-Companions
 npm ci
+```
+
+> **Note (npm 11+):** If npm skips install scripts for `esbuild`, `koffi`, or `electron` due to `allowScripts`, approve only those three packages explicitly (`npm install-scripts approve esbuild koffi electron`) or run their individual scripts (`node node_modules/electron/install.js`) — do **not** globally disable script protections.
+
+```bash
 npm start
 ```
 

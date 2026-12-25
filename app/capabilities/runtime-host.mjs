@@ -1,0 +1,288 @@
+import path from "node:path";
+import { createCapabilityManager } from "./manager.mjs";
+import { createProfileStore } from "./profiles.mjs";
+import { CAPABILITY_IDS, DEFAULT_REGISTRY } from "./registry.mjs";
+import { routeIntent } from "../agent/router.mjs";
+import { getPersonality } from "../life/personality.mjs";
+import {
+  createDriveVector,
+  deserializeLifeState,
+  serializeLifeState,
+  stepLifecycle,
+} from "../life/lifecycle.mjs";
+import { createBehaviorEngine } from "../life/behavior.mjs";
+import { resolveExpression } from "../life/expression.mjs";
+
+const DEFAULT_TICK_MS = 500; // 2 Hz behavioral tick — zero LLM
+
+/**
+ * Thin, Classic-safe runtime host connecting Capability Manager,
+ * Artificial Life Engine, and Tier 0 deterministic commands to the
+ * Electron overlay without altering Classic default behavior.
+ */
+export function createRuntimeHost({
+  userDataDir,
+  platform = process.platform,
+  clock = () => Date.now(),
+  tickIntervalMs = DEFAULT_TICK_MS,
+  aliases = {},
+  onClip = () => {},
+  onAction = () => {},
+  onError = () => {},
+  readIdleMs = () => 0,
+  readUserActive = () => false,
+  readLocalHour = () => new Date(clock()).getHours(),
+  readSpatialContext = () => null,
+} = {}) {
+  const profilesPath = path.join(userDataDir, "capability-profiles.json");
+  const profiles = createProfileStore(profilesPath);
+  profiles.load();
+
+  const lifeRuntimes = new Map(); // instanceId -> { personality, behavior, state, lastClip, timer, recentClips, lastTickAt }
+  let activeCharacter = null;
+
+  const manager = createCapabilityManager({
+    registry: DEFAULT_REGISTRY,
+    profiles,
+    platform,
+    onUnloadOwnedModel: async () => {},
+    onRevokeControl: async () => ({ confirmedStopped: true }),
+  });
+
+  function stopTimer(rt) {
+    if (rt?.timer) {
+      clearInterval(rt.timer);
+      rt.timer = null;
+    }
+  }
+
+  function persistLifeState(instanceId, state) {
+    const existing = profiles.getInstance(instanceId);
+    profiles.setInstance(instanceId, {
+      ...existing,
+      overrides: {
+        ...(existing.overrides || {}),
+        lifeState: serializeLifeState(state),
+      },
+    });
+    profiles.save();
+  }
+
+  function getSavedLifeState(instanceId) {
+    const raw = profiles.getInstance(instanceId)?.overrides?.lifeState;
+    if (!raw) return null;
+    try {
+      return deserializeLifeState(raw);
+    } catch {
+      return null;
+    }
+  }
+
+  function startTimerFor(instanceId) {
+    const rt = lifeRuntimes.get(instanceId);
+    if (!rt || rt.timer) return;
+    if (activeCharacter && activeCharacter !== instanceId) return;
+    rt.timer = setInterval(() => {
+      try {
+        stepLife(instanceId, {
+          idleMs: readIdleMs(),
+          localHour: readLocalHour(),
+          userActive: readUserActive(),
+          spatialContext: readSpatialContext(),
+        });
+      } catch (err) {
+        onError(instanceId, "artificial-life", err);
+      }
+    }, tickIntervalMs);
+    if (typeof rt.timer.unref === "function") rt.timer.unref();
+  }
+
+  function buildLifeFactory(instanceId) {
+    return async () => {
+      const now = clock();
+      const personality = getPersonality(instanceId);
+      const behavior = createBehaviorEngine();
+      const restored = getSavedLifeState(instanceId);
+      const state = restored ?? {
+        state: "idle",
+        drives: createDriveVector({
+          curiosity: personality.curiosity,
+          energy: personality.energyBias,
+          focus: 0.4,
+          socialDrive: personality.chattiness,
+        }),
+        idleMs: 0,
+        lastTransitionAt: now,
+      };
+      const rt = {
+        personality,
+        behavior,
+        state,
+        lastClip: null,
+        recentClips: [],
+        lastTickAt: now,
+        timer: null,
+      };
+      lifeRuntimes.set(instanceId, rt);
+      if (!activeCharacter) activeCharacter = instanceId;
+      startTimerFor(instanceId);
+      return {
+        stop() {
+          stopTimer(rt);
+          persistLifeState(instanceId, rt.state);
+          lifeRuntimes.delete(instanceId);
+        },
+        dispose() {
+          stopTimer(rt);
+          persistLifeState(instanceId, rt.state);
+          lifeRuntimes.delete(instanceId);
+        },
+      };
+    };
+  }
+
+  function stepLife(instanceId, {
+    idleMs = 0,
+    localHour = 12,
+    userActive = false,
+    activeGoalCount = 0,
+    spatialContext = null,
+  } = {}) {
+    const rt = lifeRuntimes.get(instanceId);
+    if (!rt) return { ok: false, reason: "life-not-active" };
+    const now = clock();
+    const dtMs = Math.max(0, now - rt.lastTickAt);
+    rt.lastTickAt = now;
+    const next = stepLifecycle(rt.state, {
+      now,
+      dtMs,
+      idleMs,
+      activeGoalCount,
+      localHour,
+      personality: rt.personality,
+      userActive,
+      spatialContext,
+    });
+    rt.state = next;
+    const choice = rt.behavior.selectBehavior({
+      drives: next.drives,
+      context: { isFullscreen: Boolean(spatialContext?.isFullscreen) },
+      personality: rt.personality,
+    });
+    const expr = resolveExpression({
+      characterId: instanceId,
+      lifeState: next.state,
+      personality: rt.personality,
+      recentClips: rt.recentClips,
+    });
+    if (expr.clip !== rt.lastClip) {
+      rt.lastClip = expr.clip;
+      rt.recentClips = [...rt.recentClips.slice(-4), expr.clip];
+      onClip(instanceId, expr.clip, { state: next.state, behavior: choice.behavior, gazeMode: expr.gazeMode });
+    }
+    return {
+      ok: true,
+      state: next.state,
+      drives: next.drives,
+      behavior: choice.behavior,
+      clip: expr.clip,
+      gazeMode: expr.gazeMode,
+    };
+  }
+
+  async function toggleCapability(instanceId, capabilityId, enabled, options = {}) {
+    if (!CAPABILITY_IDS.includes(capabilityId)) {
+      return { ok: false, reason: "unknown-capability" };
+    }
+    if (!enabled) {
+      return manager.disable(instanceId, capabilityId);
+    }
+    const factory = capabilityId === "artificial-life"
+      ? buildLifeFactory(instanceId)
+      : (options.factory ?? (async () => ({ stop() {} })));
+    return manager.enable(instanceId, capabilityId, {
+      approvedPermissions: options.approvedPermissions ?? [],
+      factory,
+      signal: options.signal,
+    });
+  }
+
+  function setActiveCharacter(instanceId) {
+    activeCharacter = instanceId;
+    for (const [id, rt] of lifeRuntimes.entries()) {
+      if (id === instanceId) startTimerFor(id);
+      else stopTimer(rt);
+    }
+  }
+
+  async function runDeterministicCommand(instanceId, text) {
+    const routed = routeIntent(text, aliases);
+    if (routed.tier !== 0) {
+      return { ok: false, tier: routed.tier, reason: routed.reason };
+    }
+    const action = routed.action;
+    if (action?.type === "open_app") {
+      if (!manager.isEnabled(instanceId, "computer-control")) {
+        return { ok: false, tier: 0, reason: "capability-disabled" };
+      }
+      const opCheck = manager.resolveOperation(instanceId, "computer-control", "open_app");
+      if (!opCheck.ok) {
+        return { ok: false, tier: 0, reason: "missing-permission", details: opCheck };
+      }
+    }
+    try {
+      onAction(instanceId, action);
+    } catch (err) {
+      onError(instanceId, "tier0-command", err);
+      return { ok: false, tier: 0, reason: "handler-error" };
+    }
+    return { ok: true, tier: 0, action, matched: routed.matched };
+  }
+
+  function describeCapabilities(instanceId) {
+    return CAPABILITY_IDS.map(id => {
+      const desc = DEFAULT_REGISTRY[id];
+      const st = manager.getState(instanceId, id);
+      return {
+        id,
+        title: desc.title,
+        enabled: manager.isEnabled(instanceId, id),
+        runtimeState: st.runtimeState,
+        supported: desc.platforms.includes(platform),
+        permissions: [...desc.permissions],
+        resourceClass: desc.resourceClass,
+      };
+    });
+  }
+
+  function activeTimerCount() {
+    let count = 0;
+    for (const rt of lifeRuntimes.values()) {
+      if (rt.timer) count++;
+    }
+    return count;
+  }
+
+  async function dispose() {
+    for (const [id, rt] of [...lifeRuntimes.entries()]) {
+      stopTimer(rt);
+      persistLifeState(id, rt.state);
+    }
+    for (const id of [...lifeRuntimes.keys()]) {
+      await manager.disable(id, "artificial-life");
+    }
+  }
+
+  return {
+    manager,
+    isEnabled: (instanceId, capabilityId) => manager.isEnabled(instanceId, capabilityId),
+    toggleCapability,
+    setActiveCharacter,
+    stepLife,
+    getSavedLifeState,
+    runDeterministicCommand,
+    describeCapabilities,
+    activeTimerCount,
+    dispose,
+  };
+}
