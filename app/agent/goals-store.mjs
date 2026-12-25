@@ -50,6 +50,7 @@ const VALID_TRANSITIONS = Object.freeze({
 });
 
 const TERMINAL_STATUSES = new Set(["completed", "failed", "canceled"]);
+const IN_FLIGHT_ALLOWED_STATUSES = new Set(["active", "waiting_event"]);
 
 function requireInstanceId(companionInstanceId) {
   if (
@@ -61,25 +62,38 @@ function requireInstanceId(companionInstanceId) {
   return companionInstanceId;
 }
 
-function redactValue(value, seen = new WeakSet()) {
+function redactValue(value, active = new Set(), cache = new WeakMap()) {
   if (typeof value === "string") {
     return redactSensitive(value);
   }
   if (value === null || typeof value !== "object") {
     return value;
   }
-  if (seen.has(value)) {
-    return value;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
   }
-  seen.add(value);
-  if (Array.isArray(value)) {
-    return value.map((item) => redactValue(item, seen));
+  if (active.has(value)) {
+    return "[Circular]";
   }
-  const out = {};
-  for (const [key, entry] of Object.entries(value)) {
-    out[key] = redactValue(entry, seen);
+  if (cache.has(value)) {
+    return cache.get(value);
   }
-  return out;
+  active.add(value);
+  try {
+    let out;
+    if (Array.isArray(value)) {
+      out = value.map((item) => redactValue(item, active, cache));
+    } else {
+      out = {};
+      for (const [key, entry] of Object.entries(value)) {
+        out[key] = redactValue(entry, active, cache);
+      }
+    }
+    cache.set(value, out);
+    return out;
+  } finally {
+    active.delete(value);
+  }
 }
 
 function serializeJson(value, { redact = false } = {}) {
@@ -205,6 +219,7 @@ export function createGoalStore(dbPath = ":memory:") {
     WHERE companion_instance_id = ?
       AND status IN ('pending', 'active', 'waiting_event')
       AND requires_confirmation = 0
+      AND in_flight_action_json IS NULL
     ORDER BY created_at ASC, rowid ASC
   `);
   const stmtListResumable = db.prepare(`
@@ -365,8 +380,11 @@ export function createGoalStore(dbPath = ":memory:") {
 
     markInFlight(companionInstanceId, id, actionSummary) {
       const row = requireOwnedRow(companionInstanceId, id);
-      if (TERMINAL_STATUSES.has(row.status)) {
+      if (!IN_FLIGHT_ALLOWED_STATUSES.has(row.status)) {
         throw new Error("invalid-transition");
+      }
+      if (actionSummary === null || actionSummary === undefined) {
+        throw new TypeError("actionSummary is required");
       }
       const now = Date.now();
       stmtMarkInFlight.run(
@@ -380,6 +398,9 @@ export function createGoalStore(dbPath = ":memory:") {
 
     clearInFlight(companionInstanceId, id, checkpoint) {
       const row = requireOwnedRow(companionInstanceId, id);
+      if (TERMINAL_STATUSES.has(row.status)) {
+        throw new Error("invalid-transition");
+      }
       const nextCheckpointJson =
         checkpoint !== undefined
           ? serializeJson(checkpoint, { redact: true })

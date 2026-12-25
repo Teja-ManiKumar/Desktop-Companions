@@ -495,3 +495,141 @@ test("remove deletes owned goal and close is idempotent", () => {
   store.close();
   store.close();
 });
+
+test("redactValue redacts shared DAG references, handles circular refs, and serializes Dates", () => {
+  withTempDb((dbPath) => {
+    const secret = "sk-sharedref0123456789abcdef";
+    const shared = { note: `key=${secret}` };
+    const circular = { label: `tok=${secret}` };
+    circular.self = circular;
+    const timestamp = new Date("2026-12-25T12:00:00.000Z");
+
+    const store = createGoalStore(dbPath);
+    let goal;
+    try {
+      goal = store.create({
+        companionInstanceId: "eve-1",
+        kind: "task",
+        title: "Shared ref redaction",
+        checkpoint: { a: shared, b: shared, circular, at: timestamp },
+      });
+    } finally {
+      store.close();
+    }
+
+    assert.equal(goal.checkpoint.a.note, "key=[REDACTED_KEY]");
+    assert.equal(goal.checkpoint.b.note, "key=[REDACTED_KEY]");
+    assert.equal(goal.checkpoint.circular.label, "tok=[REDACTED_KEY]");
+    assert.equal(goal.checkpoint.circular.self, "[Circular]");
+    assert.equal(goal.checkpoint.at, "2026-12-25T12:00:00.000Z");
+
+    const raw = new DatabaseSync(dbPath);
+    try {
+      const row = raw.prepare("SELECT checkpoint_json FROM goals WHERE id = ?").get(goal.id);
+      assert.ok(!row.checkpoint_json.includes(secret));
+      assert.ok(row.checkpoint_json.includes('"[Circular]"'));
+      assert.ok(row.checkpoint_json.includes("2026-12-25T12:00:00.000Z"));
+    } finally {
+      raw.close();
+    }
+  });
+});
+
+test("dueGoals excludes goals with in-flight actions until cleared", () => {
+  const store = createGoalStore(":memory:");
+  try {
+    const timer = store.create({
+      companionInstanceId: "eve-1",
+      kind: "timer",
+      title: "In-flight timer",
+      trigger: { dueAt: 100 },
+    });
+    store.transition("eve-1", timer.id, "active");
+    store.markInFlight("eve-1", timer.id, { action: "notify" });
+
+    assert.deepEqual(store.dueGoals("eve-1", { now: 1000 }), []);
+
+    store.clearInFlight("eve-1", timer.id, { step: 1, summary: "retryable" });
+    assert.deepEqual(
+      store.dueGoals("eve-1", { now: 1000 }).map((g) => g.id),
+      [timer.id],
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("markInFlight restricts status to active/waiting_event and rejects null/undefined", () => {
+  const store = createGoalStore(":memory:");
+  try {
+    const gPending = store.create({ companionInstanceId: "eve-1", kind: "task", title: "P" });
+    assert.throws(
+      () => store.markInFlight("eve-1", gPending.id, { action: "run" }),
+      /invalid-transition/,
+    );
+
+    const gPaused = store.create({ companionInstanceId: "eve-1", kind: "task", title: "Pa" });
+    store.transition("eve-1", gPaused.id, "paused");
+    assert.throws(
+      () => store.markInFlight("eve-1", gPaused.id, { action: "run" }),
+      /invalid-transition/,
+    );
+
+    const gActive = store.create({ companionInstanceId: "eve-1", kind: "task", title: "A" });
+    store.transition("eve-1", gActive.id, "active");
+    assert.throws(() => store.markInFlight("eve-1", gActive.id, null), TypeError);
+    assert.throws(() => store.markInFlight("eve-1", gActive.id, undefined), TypeError);
+
+    const marked = store.markInFlight("eve-1", gActive.id, { action: "open" });
+    assert.deepEqual(marked.inFlightAction, { action: "open" });
+
+    const gWaiting = store.create({
+      companionInstanceId: "eve-1",
+      kind: "event_watch",
+      title: "W",
+      trigger: { eventType: "ev" },
+    });
+    store.transition("eve-1", gWaiting.id, "waiting_event");
+    assert.deepEqual(
+      store.markInFlight("eve-1", gWaiting.id, { action: "check" }).inFlightAction,
+      { action: "check" },
+    );
+
+    const gUncertain = store.create({ companionInstanceId: "eve-1", kind: "task", title: "U" });
+    store.transition("eve-1", gUncertain.id, "active");
+    store.transition("eve-1", gUncertain.id, "uncertain");
+    assert.throws(
+      () => store.markInFlight("eve-1", gUncertain.id, { action: "retry" }),
+      /invalid-transition/,
+    );
+
+    const gDone = store.create({ companionInstanceId: "eve-1", kind: "task", title: "D" });
+    store.transition("eve-1", gDone.id, "active");
+    store.transition("eve-1", gDone.id, "completed");
+    assert.throws(
+      () => store.markInFlight("eve-1", gDone.id, { action: "late" }),
+      /invalid-transition/,
+    );
+  } finally {
+    store.close();
+  }
+});
+
+test("clearInFlight rejects terminal statuses", () => {
+  const store = createGoalStore(":memory:");
+  try {
+    for (const terminal of ["completed", "failed", "canceled"]) {
+      const g = store.create({ companionInstanceId: "eve-1", kind: "task", title: terminal });
+      if (terminal !== "canceled") {
+        store.transition("eve-1", g.id, "active");
+      }
+      store.transition("eve-1", g.id, terminal);
+      assert.throws(
+        () => store.clearInFlight("eve-1", g.id, { summary: "late clear" }),
+        /invalid-transition/,
+      );
+    }
+  } finally {
+    store.close();
+  }
+});
