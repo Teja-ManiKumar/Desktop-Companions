@@ -1,0 +1,191 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { createRuntimeHost } from "../app/capabilities/runtime-host.mjs";
+import { createSettingsController } from "../app/settings/settings-controller.mjs";
+
+function makeTempDir(t) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "dc-settings-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test("settings controller returns Classic default state with honest download estimates", t => {
+  const host = createRuntimeHost({ userDataDir: makeTempDir(t) });
+  t.after(() => host.dispose());
+  const ctrl = createSettingsController({
+    runtimeHost: host,
+    characters: [
+      { id: "eve", name: "EVE" },
+      { id: "shinchan", name: "Shinchan" },
+    ],
+    getActiveCharacter: () => "eve",
+    allowedOrigins: new Set(["file://"]),
+  });
+
+  const snap = ctrl.getSnapshot("eve");
+  assert.equal(snap.instanceId, "eve");
+  assert.equal(snap.preset, "classic");
+  assert.equal(snap.activeCount, 0);
+  assert.equal(snap.totalCount, 13);
+  assert.equal(snap.emergencyStopped, false);
+  assert.equal(typeof snap.resources.rssMB, "number");
+  assert.equal(snap.resources.activeTimers, 0);
+
+  const localAi = snap.capabilities.find(c => c.id === "local-ai");
+  assert.equal(localAi.installStatus, "not-installed");
+  assert.equal(localAi.estimatedDownloadBytes, 522_000_000);
+  const meg = snap.capabilities.find(c => c.id === "meg-integration");
+  assert.equal(meg.estimatedDownloadBytes, null); // unknown honestly marked null
+  assert.equal(snap.unknownDownloadCount >= 1, true);
+});
+
+test("settings controller enforces full 5-field IPC guard and blocks unauthorized origins/subframes/senders", async t => {
+  const host = createRuntimeHost({ userDataDir: makeTempDir(t) });
+  t.after(() => host.dispose());
+  const ctrl = createSettingsController({
+    runtimeHost: host,
+    characters: [{ id: "eve", name: "EVE" }],
+    getActiveCharacter: () => "eve",
+    allowedSenders: new Set([42]),
+    allowedOrigins: new Set(["file://"]),
+  });
+
+  const badSender = await ctrl.handleIpc({
+    senderId: 99,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:toggle",
+    payload: { instanceId: "eve", capabilityId: "artificial-life", enabled: true },
+  });
+  assert.equal(badSender.ok, false);
+  assert.equal(badSender.reason, "unauthorized-sender");
+
+  const badSubframe = await ctrl.handleIpc({
+    senderId: 42,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: false,
+    channel: "settings:toggle",
+    payload: { instanceId: "eve", capabilityId: "artificial-life", enabled: true },
+  });
+  assert.equal(badSubframe.ok, false);
+  assert.equal(badSubframe.reason, "subframe-blocked");
+
+  const badOrigin = await ctrl.handleIpc({
+    senderId: 42,
+    frameUrl: "https://evil.example/settings",
+    isMainFrame: true,
+    channel: "settings:toggle",
+    payload: { instanceId: "eve", capabilityId: "artificial-life", enabled: true },
+  });
+  assert.equal(badOrigin.ok, false);
+  assert.equal(badOrigin.reason, "unauthorized-origin");
+
+  const badRemoteFile = await ctrl.handleIpc({
+    senderId: 42,
+    frameUrl: "file://attacker/share/index.html",
+    isMainFrame: true,
+    channel: "settings:toggle",
+    payload: { instanceId: "eve", capabilityId: "artificial-life", enabled: true },
+  });
+  assert.equal(badRemoteFile.ok, false);
+  assert.equal(badRemoteFile.reason, "unauthorized-origin");
+
+  const badPayload = await ctrl.handleIpc({
+    senderId: 42,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:toggle",
+    payload: { instanceId: "eve", capabilityId: "artificial-life", enabled: "yes" },
+  });
+  assert.equal(badPayload.ok, false);
+
+  assert.equal(host.isEnabled("eve", "artificial-life"), false);
+});
+
+test("settings controller never auto-enables deps or permissions, isolates characters, and restores Classic", async t => {
+  const host = createRuntimeHost({ userDataDir: makeTempDir(t) });
+  t.after(() => host.dispose());
+  const ctrl = createSettingsController({
+    runtimeHost: host,
+    characters: [
+      { id: "eve", name: "EVE" },
+      { id: "shinchan", name: "Shinchan" },
+    ],
+    getActiveCharacter: () => "eve",
+    allowedSenders: new Set([7]),
+    allowedOrigins: new Set(["file://"]),
+  });
+
+  // Attempting to enable wake-word without voice-input/microphone fails closed
+  const wakeRes = await ctrl.handleIpc({
+    senderId: 7,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:toggle",
+    payload: { instanceId: "eve", capabilityId: "wake-word", enabled: true, approvedPermissions: [] },
+  });
+  assert.equal(wakeRes.ok, false);
+  assert.deepEqual(wakeRes.missingDependencies, ["voice-input"]);
+  assert.deepEqual(wakeRes.missingPermissions, ["microphone"]);
+  assert.equal(host.isEnabled("eve", "voice-input"), false);
+
+  // Enable artificial-life on EVE only
+  const lifeRes = await ctrl.handleIpc({
+    senderId: 7,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:toggle",
+    payload: { instanceId: "eve", capabilityId: "artificial-life", enabled: true },
+  });
+  assert.equal(lifeRes.ok, true);
+  assert.equal(host.isEnabled("eve", "artificial-life"), true);
+  assert.equal(host.isEnabled("shinchan", "artificial-life"), false);
+
+  // Restore Classic stops EVE's active capability cleanly
+  const restoreRes = await ctrl.handleIpc({
+    senderId: 7,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:restore-classic",
+    payload: { instanceId: "eve" },
+  });
+  assert.equal(restoreRes.ok, true);
+  assert.equal(host.isEnabled("eve", "artificial-life"), false);
+  assert.equal(ctrl.getSnapshot("eve").preset, "classic");
+});
+
+test("settings controller emergency stop halts active capabilities across all characters", async t => {
+  let stopHookCalls = 0;
+  const host = createRuntimeHost({ userDataDir: makeTempDir(t) });
+  t.after(() => host.dispose());
+  const ctrl = createSettingsController({
+    runtimeHost: host,
+    characters: [
+      { id: "eve", name: "EVE" },
+      { id: "wall-e", name: "WALL·E" },
+    ],
+    getActiveCharacter: () => "eve",
+    allowedSenders: new Set([1]),
+    allowedOrigins: new Set(["file://"]),
+    onEmergencyStop: async () => { stopHookCalls += 1; },
+  });
+
+  await host.toggleCapability("eve", "artificial-life", true);
+  await host.toggleCapability("wall-e", "env-awareness", true);
+
+  const res = await ctrl.handleIpc({
+    senderId: 1,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:emergency-stop",
+    payload: { reason: "user-button" },
+  });
+  assert.equal(res.ok, true);
+  assert.equal(stopHookCalls, 1);
+  assert.equal(host.isEnabled("eve", "artificial-life"), false);
+  assert.equal(host.isEnabled("wall-e", "env-awareness"), false);
+  assert.equal(ctrl.getSnapshot("eve").emergencyStopped, true);
+});

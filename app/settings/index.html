@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Capability Settings</title>
+  <link rel="stylesheet" href="settings.css">
+  <script defer src="settings.js"></script>
+</head>
+<body>
+  <header>
+    <div class="heading">
+      <img src="../branding/icon.png" width="38" height="38" alt="">
+      <div>
+        <h1>Capabilities</h1>
+        <p class="subtitle">Classic mode is the default. Every capability is optional and per-character.</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button id="restore-classic" class="secondary">Restore Classic</button>
+      <button id="emergency-stop" class="danger" title="Shortcut: Ctrl+Alt+Shift+X">Emergency Stop</button>
+    </div>
+  </header>
+
+  <section class="toolbar">
+    <div id="char-tabs" class="tabs" role="tablist" aria-label="Choose character"></div>
+    <div class="presets" role="group" aria-label="Quick presets">
+      <button data-preset="classic">Classic</button>
+      <button data-preset="living">Living</button>
+      <button data-preset="voice-assistant">Voice</button>
+    </div>
+  </section>
+
+  <section class="status-strip" aria-live="polite">
+    <span id="summary-enabled">Enabled: 0/13</span>
+    <span id="summary-download">Known downloads: 0.00 GB</span>
+    <span id="summary-resources">RSS: -- MB · Timers: 0</span>
+    <span id="summary-teardown">State: idle</span>
+  </section>
+
+  <p id="notice" role="status" hidden></p>
+
+  <section class="command-bar">
+    <input id="tier0-input" type="text" maxlength="240" placeholder="Quick deterministic command (no LLM): e.g. sleep, wake up, battery, timer 2 minutes" />
+    <button id="tier0-run" class="secondary">Run</button>
+  </section>
+
+  <main>
+    <ul id="cap-list" aria-label="Optional capabilities"></ul>
+  </main>
+
+  <dialog id="perm-dialog">
+    <h2 id="perm-title">Approve permissions</h2>
+    <p id="perm-desc">This capability requests explicit permission before activation:</p>
+    <ul id="perm-list"></ul>
+    <div class="dialog-actions">
+      <button id="perm-cancel" class="secondary">Cancel</button>
+      <button id="perm-approve" class="primary">Approve &amp; Enable</button>
+    </div>
+  </dialog>
+</body>
+</html>

@@ -12,6 +12,12 @@ import { createDownloads } from "./library/downloads.mjs";
 import { createLibraryWindow } from "./library/window.mjs";
 import { characters } from "./characters.mjs";
 import { createRuntimeHost } from "./capabilities/runtime-host.mjs";
+import { createSettingsController } from "./settings/settings-controller.mjs";
+import { createSettingsWindow } from "./settings/window.mjs";
+import { createDeterministicRunner } from "./agent/deterministic-runner.mjs";
+import { createGoalStore } from "./agent/goals-store.mjs";
+import os from "node:os";
+import { Notification } from "electron";
 
 prepareDesktop(app);
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -94,6 +100,30 @@ let nextSwing = 0;
 let windowSeat = null;
 let seatSample = -Infinity;
 let runtimeHost = null;
+let settingsWindow = null;
+let settingsController = null;
+let tier0Runner = null;
+let goalsStore = null;
+let goalsTimer = null;
+const EMERGENCY_SHORTCUT = "Ctrl+Alt+Shift+X";
+
+function ensureGoalsStore() {
+  if (!goalsStore) {
+    goalsStore = createGoalStore(path.join(app.getPath("userData"), "goals.sqlite"));
+    goalsStore.resumeAfterRestart(activeModel());
+    goalsTimer = setInterval(() => {
+      try { tier0Runner?.tickDue(activeModel()); } catch {}
+    }, 1000);
+    if (typeof goalsTimer.unref === "function") goalsTimer.unref();
+  }
+  return goalsStore;
+}
+
+function showCompanionNotice(title, body) {
+  try {
+    if (Notification.isSupported()) new Notification({ title, body }).show();
+  } catch {}
+}
 
 function cancelWeb() {
   flight = returnSpot = windowSeat = null;
@@ -536,6 +566,7 @@ function showMenu() {
       type: "radio", checked: percent === preferences.size, click: () => changeSize(percent),
     })) },
     { label: "Companion library…", click: library.open },
+    { label: "Capability settings…", click: () => settingsWindow?.open(activeModel()) },
     ...(runtimeHost ? [{
       label: "Capabilities (" + (names.get(activeModel()) ?? activeModel()) + ")",
       submenu: [
@@ -620,6 +651,54 @@ async function start() {
     },
   });
   runtimeHost.setActiveCharacter(activeModel());
+  tier0Runner = createDeterministicRunner({
+    getGoalsStore: () => ensureGoalsStore(),
+    allowedApps: {},
+    authorize: async (instanceId, act) => {
+      if (act?.type === "open_app" && !runtimeHost.isEnabled(instanceId, "computer-control")) {
+        return { ok: false, reason: "capability-disabled" };
+      }
+      return { ok: true };
+    },
+    onCompanionAction: (instanceId, act) => {
+      if (instanceId !== activeModel()) return;
+      if (act.kind === "stop") { action = null; tick(); return; }
+      if (act.kind === "lifecycle") {
+        const motion = (characters.get(preferences.category) ?? manifest).animations;
+        if (act.state === "sleeping" && Object.hasOwn(motion, "sleep_enter")) playAction("sleep_enter");
+        else if (act.state === "waking" && Object.hasOwn(motion, "wake")) playAction("wake");
+        return;
+      }
+      if (act.kind === "placement") {
+        if (act.placement === "follow" || act.placement === "guard") select({ mode: act.placement });
+      }
+    },
+    onNotify: (instanceId, msg) => {
+      showCompanionNotice(names.get(instanceId) ?? "Companions", msg);
+    },
+    readSystemMetric: metric => {
+      if (metric === "time") return { metric, value: new Date().toLocaleTimeString() };
+      if (metric === "ram") return { metric, value: `${(os.freemem() / 1e9).toFixed(2)} GB free / ${(os.totalmem() / 1e9).toFixed(2)} GB` };
+      return { metric, value: "check OS battery indicator" };
+    },
+  });
+  const settingsCharacters = Array.from(names)
+    .filter(([id]) => installed.has(id))
+    .map(([id, name]) => ({ id, name }));
+  settingsController = createSettingsController({
+    runtimeHost,
+    characters: settingsCharacters,
+    getActiveCharacter: () => activeModel(),
+    allowedSenders: id => Boolean(settingsWindow?.getAllowedSenderIds().has(id)),
+    allowedOrigins: new Set(["file://"]),
+    onEmergencyStop: async () => { action = null; drag = null; setHit(false); tick(); },
+    onTier0Command: (instanceId, text) => tier0Runner.run(instanceId, text),
+  });
+  settingsWindow = createSettingsWindow({
+    icon: appIcon,
+    controller: settingsController,
+    getActiveCharacter: () => activeModel(),
+  });
   win = new BrowserWindow({
     ...size, show: false, frame: false, transparent: true, skipTaskbar: true,
     ...(process.platform === "darwin" ? { type: "panel" } : {}),
@@ -707,6 +786,12 @@ async function start() {
   if (!globalShortcut.register(shortcut, toggle)) {
     console.warn("Visibility shortcut unavailable. Use the Companions tray menu.");
   }
+  if (!globalShortcut.register(EMERGENCY_SHORTCUT, () => {
+    void settingsController?.triggerEmergencyStop("hotkey");
+    settingsWindow?.publish();
+  })) {
+    console.warn("Emergency stop shortcut unavailable. Use Capability settings.");
+  }
   for (const event of ["display-added", "display-removed", "display-metrics-changed"]) {
     screen.on(event, () => { taskbarSample = -Infinity; tick(); });
   }
@@ -736,6 +821,8 @@ else {
   app.on("before-quit", event => {
     downloads?.cancel();
     clearInterval(timer);
+    clearInterval(goalsTimer);
+    try { goalsStore?.close(); } catch {}
     foreground?.close?.();
     globalShortcut.unregisterAll();
     if (runtimeHost && !quittingForCleanup) {
