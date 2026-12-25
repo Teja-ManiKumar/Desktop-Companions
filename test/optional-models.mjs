@@ -3,17 +3,22 @@ import path from "node:path";
 import { test } from "node:test";
 import downloads from "../app/downloads.json" with { type: "json" };
 
-export function hasModel(id) {
+export function resolveModelPath(id) {
   const rel = downloads.models[id].file;
-  if (existsSync(new URL("../" + rel, import.meta.url))) return true;
+  const repoPath = new URL("../" + rel, import.meta.url);
+  if (existsSync(repoPath)) return repoPath;
   const externalRoot = process.env.COMPANIONS_MODELS_DIR;
   if (externalRoot) {
     const candidate = path.join(externalRoot, rel);
-    if (existsSync(candidate)) return true;
+    if (existsSync(candidate)) return candidate;
     const byId = path.join(externalRoot, id, path.basename(rel));
-    if (existsSync(byId)) return true;
+    if (existsSync(byId)) return byId;
   }
-  return false;
+  return null;
+}
+
+export function hasModel(id) {
+  return resolveModelPath(id) !== null;
 }
 
 export function withModels(...ids) {

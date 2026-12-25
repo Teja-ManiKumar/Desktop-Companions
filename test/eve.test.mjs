@@ -1,4 +1,4 @@
-import { withModels } from "./optional-models.mjs";
+import { resolveModelPath, withModels } from "./optional-models.mjs";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -14,7 +14,7 @@ test("EVE preserves the selected Spider-Man variant and falls back when its asse
 });
 
 withModels("eve")("EVE's GLB contains every desktop clip and retains the head and arm transforms in its rest pose", () => {
-  const glb = readFileSync(new URL(`../models/eve/${eve.file}`, import.meta.url));
+  const glb = readFileSync(resolveModelPath("eve"));
   const gltf = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)));
   const node = name => gltf.nodes.find(item => item.name === name);
   assert.ok(node("Head").translation?.[1] > 1.4);

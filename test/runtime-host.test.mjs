@@ -164,3 +164,44 @@ test("buildMenuItems reflects active character isolation without modifying Class
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("regression: resume after character switch resets lastTickAt, fullscreen key maps properly, and rejected onClip retries", async () => {
+  const dir = makeTempDir();
+  try {
+    let now = 5_000_000;
+    let allowClip = false;
+    const seen = [];
+    const host = createRuntimeHost({
+      userDataDir: dir,
+      platform: "win32",
+      clock: () => now,
+      tickIntervalMs: 60_000,
+      onClip: (_id, clip) => {
+        if (!allowClip) return false;
+        seen.push(clip);
+        return true;
+      },
+    });
+    await host.toggleCapability("eve", "artificial-life", true);
+    // Suppressed clip must NOT lock lastClip
+    const r1 = host.stepLife("eve", { idleMs: 0, localHour: 14, userActive: false, spatialContext: { fullScreen: true } });
+    assert.equal(r1.ok, true);
+    assert.equal(seen.length, 0);
+    // Now allow clip: same clip should fire cleanly
+    allowClip = true;
+    host.stepLife("eve", { idleMs: 0, localHour: 14, userActive: false, spatialContext: { isFullscreen: true } });
+    assert.equal(seen.length, 1);
+
+    // Pause EVE for 1 hour by switching to shinchan, then resume
+    host.setActiveCharacter("shinchan");
+    now += 3_600_000;
+    host.setActiveCharacter("eve");
+    // No huge dtMs jump should push drives immediately into extreme sleep/rest
+    const afterResume = host.stepLife("eve", { idleMs: 0, localHour: 14, userActive: true });
+    assert.equal(afterResume.ok, true);
+    assert.notEqual(afterResume.state, "sleeping");
+    await host.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

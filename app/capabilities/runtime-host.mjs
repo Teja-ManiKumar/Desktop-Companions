@@ -82,6 +82,7 @@ export function createRuntimeHost({
     const rt = lifeRuntimes.get(instanceId);
     if (!rt || rt.timer) return;
     if (activeCharacter && activeCharacter !== instanceId) return;
+    rt.lastTickAt = clock(); // prevent paused gap jump on resume
     rt.timer = setInterval(() => {
       try {
         stepLife(instanceId, {
@@ -112,7 +113,8 @@ export function createRuntimeHost({
           socialDrive: personality.chattiness,
         }),
         idleMs: 0,
-        lastTransitionAt: now,
+        sinceMs: now,
+        lastTickMs: now,
       };
       const rt = {
         personality,
@@ -129,12 +131,12 @@ export function createRuntimeHost({
       return {
         stop() {
           stopTimer(rt);
-          persistLifeState(instanceId, rt.state);
+          try { persistLifeState(instanceId, rt.state); } catch (err) { onError(instanceId, "artificial-life", err); }
           lifeRuntimes.delete(instanceId);
         },
         dispose() {
           stopTimer(rt);
-          persistLifeState(instanceId, rt.state);
+          try { persistLifeState(instanceId, rt.state); } catch (err) { onError(instanceId, "artificial-life", err); }
           lifeRuntimes.delete(instanceId);
         },
       };
@@ -153,6 +155,9 @@ export function createRuntimeHost({
     const now = clock();
     const dtMs = Math.max(0, now - rt.lastTickAt);
     rt.lastTickAt = now;
+    const normalizedSpatial = spatialContext
+      ? { ...spatialContext, fullScreen: Boolean(spatialContext.fullScreen ?? spatialContext.isFullscreen) }
+      : null;
     const next = stepLifecycle(rt.state, {
       now,
       dtMs,
@@ -161,12 +166,12 @@ export function createRuntimeHost({
       localHour,
       personality: rt.personality,
       userActive,
-      spatialContext,
+      spatialContext: normalizedSpatial,
     });
     rt.state = next;
     const choice = rt.behavior.selectBehavior({
       drives: next.drives,
-      context: { isFullscreen: Boolean(spatialContext?.isFullscreen) },
+      context: { spatialContext: normalizedSpatial },
       personality: rt.personality,
     });
     const expr = resolveExpression({
@@ -176,9 +181,11 @@ export function createRuntimeHost({
       recentClips: rt.recentClips,
     });
     if (expr.clip !== rt.lastClip) {
-      rt.lastClip = expr.clip;
-      rt.recentClips = [...rt.recentClips.slice(-4), expr.clip];
-      onClip(instanceId, expr.clip, { state: next.state, behavior: choice.behavior, gazeMode: expr.gazeMode });
+      const applied = onClip(instanceId, expr.clip, { state: next.state, behavior: choice.behavior, gazeMode: expr.gazeMode });
+      if (applied !== false) {
+        rt.lastClip = expr.clip;
+        rt.recentClips = [...rt.recentClips.slice(-4), expr.clip];
+      }
     }
     return {
       ok: true,
@@ -264,12 +271,16 @@ export function createRuntimeHost({
   }
 
   async function dispose() {
+    const activeIds = new Set(lifeRuntimes.keys());
     for (const [id, rt] of [...lifeRuntimes.entries()]) {
       stopTimer(rt);
-      persistLifeState(id, rt.state);
     }
-    for (const id of [...lifeRuntimes.keys()]) {
-      await manager.disable(id, "artificial-life");
+    for (const id of activeIds) {
+      for (const capId of CAPABILITY_IDS) {
+        if (manager.isEnabled(id, capId)) {
+          try { await manager.disable(id, capId); } catch (err) { onError(id, capId, err); }
+        }
+      }
     }
   }
 

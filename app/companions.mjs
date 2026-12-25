@@ -552,14 +552,15 @@ function showMenu() {
         },
         { type: "separator" },
         ...runtimeHost.describeCapabilities(activeModel()).map(cap => ({
-          label: cap.id === "artificial-life"
-            ? "Artificial Life (no LLM)"
-            : cap.title + (cap.supported ? "" : " (unsupported OS)"),
+          label: (cap.id === "artificial-life" ? "Artificial Life (no LLM)" : cap.title)
+            + (cap.supported ? "" : " (unsupported OS)"),
           type: "checkbox",
           checked: cap.enabled,
           enabled: cap.supported && cap.id === "artificial-life",
           click: () => {
-            void runtimeHost.toggleCapability(activeModel(), cap.id, !cap.enabled);
+            void runtimeHost.toggleCapability(activeModel(), cap.id, !cap.enabled)
+              .then(res => { if (res && !res.ok) console.warn("Capability toggle rejected:", cap.id, res); })
+              .catch(err => console.warn("Capability toggle error:", cap.id, err?.message ?? err));
           },
         })),
       ],
@@ -597,14 +598,22 @@ async function start() {
   runtimeHost = createRuntimeHost({
     userDataDir: app.getPath("userData"),
     platform: process.platform,
-    readIdleMs: () => Math.max(0, performance.now() - pointerMovedAt),
-    readUserActive: () => performance.now() - pointerMovedAt < 10_000,
+    readIdleMs: () => pointerMovedAt > 0 ? Math.max(0, performance.now() - pointerMovedAt) : 0,
+    readUserActive: () => pointerMovedAt > 0 && performance.now() - pointerMovedAt < 10_000,
     onClip: (instanceId, clip) => {
-      if (instanceId !== activeModel() || !preferences.visible || !actorReady || drag || menuOpen || action) return;
+      if (instanceId !== activeModel() || !preferences.visible || !actorReady || drag || menuOpen || action) return false;
+      if (preferences.mode === "sit") return false;
       const motion = (characters.get(preferences.category) ?? manifest).animations;
-      if (clip && clip !== "idle" && motion?.[clip]) {
-        playAction(clip);
+      if (!clip || clip === "idle") return false;
+      // Route looping sleep through one-shot sleep_enter transition when available.
+      if (clip === "sleep" && Object.hasOwn(motion, "sleep_enter") && lastPhase !== "sleep" && lastPhase !== "sleep_enter") {
+        playAction("sleep_enter");
+        return true;
       }
+      // Never pass looping clips to playAction() (they never emit actor:action-done and lock movement).
+      if (!Object.hasOwn(motion, clip) || motion[clip]?.loop === true) return false;
+      playAction(clip);
+      return true;
     },
     onError: (instanceId, capId, err) => {
       console.warn(`Optional capability ${capId} (${instanceId}) error:`, err?.message ?? err);
@@ -723,6 +732,17 @@ else {
   });
   app.on("activate", reopen);
   app.on("window-all-closed", () => {});
-  app.on("before-quit", () => { downloads?.cancel(); clearInterval(timer); foreground?.close?.(); void runtimeHost?.dispose(); globalShortcut.unregisterAll(); });
+  let quittingForCleanup = false;
+  app.on("before-quit", event => {
+    downloads?.cancel();
+    clearInterval(timer);
+    foreground?.close?.();
+    globalShortcut.unregisterAll();
+    if (runtimeHost && !quittingForCleanup) {
+      event.preventDefault();
+      quittingForCleanup = true;
+      void runtimeHost.dispose().finally(() => app.quit());
+    }
+  });
   void app.whenReady().then(start).catch(error => { console.error(error); app.quit(); });
 }
