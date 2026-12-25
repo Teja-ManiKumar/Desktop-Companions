@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createWin32InputAdapter } from "../app/agent/actions/platform/win32.mjs";
+
+function makeFakeBackend() {
+  const sent = [];
+  let cursor = { x: 100, y: 100 };
+  let fg = { hwnd: 10, pid: 1234, processName: "notepad.exe", title: "test.txt - Notepad", elevated: false };
+  return {
+    sent,
+    setCursor(x, y) { cursor = { x, y }; },
+    setForeground(next) { fg = next; },
+    backend: {
+      sendInputs(events) { sent.push(...events); return events.length; },
+      getCursorPos: () => ({ ...cursor }),
+      setCursorPos: (x, y) => { cursor = { x, y }; return true; },
+      getForegroundWindowInfo: () => ({ ...fg }),
+      getLastInputTick: () => 0,
+      getCurrentTick: () => 1000,
+    },
+  };
+}
+
+test("win32 adapter revalidates target hwnd/pid/processName and blocks elevated targets before injecting input", async () => {
+  const fake = makeFakeBackend();
+  const adapter = createWin32InputAdapter({ platform: "win32", backend: fake.backend });
+
+  // Target mismatch blocks input
+  const mismatch = await adapter.typeText("hello", {
+    expectedTarget: { hwnd: 99, pid: 1234, processName: "notepad.exe" },
+  });
+  assert.equal(mismatch.ok, false);
+  assert.equal(mismatch.reason, "target-mismatch");
+  assert.equal(fake.sent.length, 0);
+
+  // Elevated (UIPI) target blocks input
+  fake.setForeground({ hwnd: 10, pid: 1234, processName: "notepad.exe", elevated: true });
+  const elevated = await adapter.typeText("hello", {
+    expectedTarget: { hwnd: 10, pid: 1234, processName: "notepad.exe" },
+  });
+  assert.equal(elevated.ok, false);
+  assert.equal(elevated.reason, "elevated-target-blocked");
+  assert.equal(fake.sent.length, 0);
+});
+
+test("win32 adapter cancels queued input, releases held keys/buttons, and records stopped only after OS release", async () => {
+  const fake = makeFakeBackend();
+  const events = [];
+  const adapter = createWin32InputAdapter({
+    platform: "win32",
+    backend: {
+      ...fake.backend,
+      sendInputs(batch) {
+        events.push(...batch.map(e => `${e.kind}:${e.code}:${e.up ? "up" : "down"}`));
+        return fake.backend.sendInputs(batch);
+      },
+    },
+  });
+
+  // Simulate held modifier & mouse button
+  adapter.trackKeyDown(0x11); // VK_CONTROL
+  adapter.trackButtonDown("left");
+
+  const ac = new AbortController();
+  ac.abort();
+
+  let stoppedCalledAt = -1;
+  const res = await adapter.typeText("secret", {
+    expectedTarget: { hwnd: 10, pid: 1234, processName: "notepad.exe" },
+    signal: ac.signal,
+    onExecutionStopped: () => { stoppedCalledAt = events.length; },
+  });
+
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, "cancelled");
+  // No text typed!
+  assert.equal(events.some(e => e.startsWith("unicode:")), false);
+  // Held Ctrl and left mouse button were released BEFORE onExecutionStopped fired!
+  assert.deepEqual(events, ["key:17:up", "mouse:left:up"]);
+  assert.equal(stoppedCalledAt, 2);
+});
+
+test("win32 adapter detects physical user mouse movement and yields immediately", async () => {
+  const fake = makeFakeBackend();
+  const adapter = createWin32InputAdapter({ platform: "win32", backend: fake.backend });
+
+  // Move cursor to expected agent location first
+  adapter.recordAgentCursor(100, 100);
+  // Physical user grabs the mouse and moves it 80 px away
+  fake.setCursor(180, 100);
+
+  const res = await adapter.typeText("abc", {
+    expectedTarget: { hwnd: 10, pid: 1234, processName: "notepad.exe" },
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, "physical-user-override");
+  assert.equal(fake.sent.length, 0);
+});
+
+test("win32 adapter fails cleanly on non-win32 platforms without loading koffi", async () => {
+  const adapter = createWin32InputAdapter({ platform: "linux" });
+  const res = await adapter.typeText("hi", { expectedTarget: { processName: "notepad.exe" } });
+  assert.equal(res.ok, false);
+  assert.equal(res.reason, "unsupported-platform");
+});
