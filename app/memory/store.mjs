@@ -4,6 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { computeDecayedConfidence } from "./consolidation.mjs";
 import {
   MEMORY_TYPES,
+  isUntrustedSource,
   sanitizeMemoryInput,
   validateRoutine,
 } from "./schemas.mjs";
@@ -12,7 +13,39 @@ export const CURRENT_SCHEMA_VERSION = 1;
 
 const SHARED_OWNER = "shared";
 const DAY_MS = 86_400_000;
+const MAX_UNTRUSTED_CONFIDENCE = 0.4;
 const MEMORY_TYPE_SET = new Set(MEMORY_TYPES);
+
+function enforceStickyTaint(
+  existingProvenance,
+  existingTrustedDirective,
+  existingConfidence,
+  sanitized,
+) {
+  if (isUntrustedSource(existingProvenance?.source)) {
+    return {
+      ...sanitized,
+      provenance: {
+        ...sanitized.provenance,
+        source: existingProvenance.source,
+      },
+      confidence: Math.min(
+        sanitized.confidence,
+        existingConfidence,
+        MAX_UNTRUSTED_CONFIDENCE,
+      ),
+      pinned: false,
+      trustedDirective: false,
+    };
+  }
+  if (!existingTrustedDirective && sanitized.trustedDirective) {
+    return {
+      ...sanitized,
+      trustedDirective: false,
+    };
+  }
+  return sanitized;
+}
 
 function requireCallerId(callerInstanceId) {
   if (
@@ -59,6 +92,7 @@ function rowToMemory(row) {
     status: row.status,
     supersededBy: row.superseded_by,
     expiresAt: row.expires_at,
+    consolidatedAt: row.consolidated_at ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -115,6 +149,10 @@ function runMigrations(db) {
     throw new Error("unsupported-schema-version");
   }
   if (currentVersion === CURRENT_SCHEMA_VERSION) {
+    const cols = db.prepare("PRAGMA table_info(memories)").all();
+    if (!cols.some((col) => col.name === "consolidated_at")) {
+      db.exec("ALTER TABLE memories ADD COLUMN consolidated_at INTEGER;");
+    }
     return;
   }
 
@@ -136,6 +174,7 @@ function runMigrations(db) {
           status TEXT NOT NULL DEFAULT 'active',
           superseded_by TEXT,
           expires_at INTEGER,
+          consolidated_at INTEGER,
           byte_size INTEGER NOT NULL,
           created_at INTEGER NOT NULL,
           updated_at INTEGER NOT NULL
@@ -252,7 +291,7 @@ export function createMemoryStore(
     FROM memories
     WHERE owner_id = ?
   `);
-  const stmtNextPrunable = db.prepare(`
+  const stmtPrunableCandidates = db.prepare(`
     SELECT id FROM memories
     WHERE owner_id = ?
       AND pinned = 0
@@ -263,7 +302,11 @@ export function createMemoryStore(
       updated_at ASC,
       created_at ASC,
       rowid ASC
-    LIMIT 1
+  `);
+  const stmtMarkConsolidated = db.prepare(`
+    UPDATE memories
+    SET consolidated_at = ?
+    WHERE id = ? AND owner_id = ? AND consolidated_at IS NULL
   `);
   const stmtDeleteOwned = db.prepare(
     `DELETE FROM memories WHERE id = ? AND owner_id = ?`,
@@ -321,6 +364,29 @@ export function createMemoryStore(
     return removed;
   }
 
+  function subtreeHasProtectedNode(ownerId, rootId, excludeId) {
+    const visited = new Set([rootId]);
+    const queue = [rootId];
+    while (queue.length > 0) {
+      const currentId = queue.shift();
+      if (currentId === excludeId) {
+        return true;
+      }
+      const row = stmtGetAny.get(currentId);
+      if (row && (row.pinned === 1 || row.type === "identity")) {
+        return true;
+      }
+      const children = stmtSelectDerived.all(currentId, ownerId);
+      for (const child of children) {
+        if (!visited.has(child.derived_id)) {
+          visited.add(child.derived_id);
+          queue.push(child.derived_id);
+        }
+      }
+    }
+    return false;
+  }
+
   function ensureCapacity(ownerId, addedEntries, addedBytes, excludeId = "") {
     for (;;) {
       const usage = stmtUsage.get(ownerId);
@@ -332,11 +398,18 @@ export function createMemoryStore(
       ) {
         return;
       }
-      const victim = stmtNextPrunable.get(ownerId, excludeId);
-      if (!victim) {
+      const candidates = stmtPrunableCandidates.all(ownerId, excludeId);
+      let victimId = null;
+      for (const candidate of candidates) {
+        if (!subtreeHasProtectedNode(ownerId, candidate.id, excludeId)) {
+          victimId = candidate.id;
+          break;
+        }
+      }
+      if (!victimId) {
         throw new Error("storage-cap-exceeded");
       }
-      deleteWithPropagation(ownerId, [victim.id]);
+      deleteWithPropagation(ownerId, [victimId]);
     }
   }
 
@@ -347,78 +420,65 @@ export function createMemoryStore(
       db.exec("COMMIT;");
       return result;
     } catch (err) {
-      db.exec("ROLLBACK;");
+      try {
+        db.exec("ROLLBACK;");
+      } catch {
+        // Ignore rollback failure if SQLite already aborted the transaction.
+      }
       throw err;
     }
   }
 
-  return {
-    put(callerInstanceId, entry) {
-      const callerId = requireCallerId(callerInstanceId);
-      const ownerId =
-        entry?.scope === SHARED_OWNER ? SHARED_OWNER : callerId;
+  function put(callerInstanceId, entry) {
+    const callerId = requireCallerId(callerInstanceId);
+    const ownerId =
+      entry?.scope === SHARED_OWNER ? SHARED_OWNER : callerId;
+
+    if (
+      entry?.companionInstanceId !== undefined &&
+      entry.companionInstanceId !== ownerId
+    ) {
+      throw new Error("ownership-denied");
+    }
+
+    const sanitizedInput = sanitizeMemoryInput({
+      ...entry,
+      companionInstanceId: ownerId,
+    });
+    const now = clock();
+
+    return runInTransaction(() => {
+      const activeMatches = stmtFindActiveByKey.all(
+        ownerId,
+        sanitizedInput.type,
+        sanitizedInput.key,
+      );
 
       if (
-        entry?.companionInstanceId !== undefined &&
-        entry.companionInstanceId !== ownerId
+        activeMatches.length > 0 &&
+        activeMatches[0].content === sanitizedInput.content
       ) {
-        throw new Error("ownership-denied");
-      }
-
-      const sanitized = sanitizeMemoryInput({
-        ...entry,
-        companionInstanceId: ownerId,
-      });
-      const provenanceJson = JSON.stringify(sanitized.provenance);
-      const tagsJson = JSON.stringify(sanitized.tags);
-      const byteSize = computeByteSize(
-        sanitized.key,
-        sanitized.content,
-        provenanceJson,
-        tagsJson,
-      );
-      const now = clock();
-
-      return runInTransaction(() => {
-        const activeMatches = stmtFindActiveByKey.all(
-          ownerId,
-          sanitized.type,
-          sanitized.key,
+        const existing = activeMatches[0];
+        const existingProvenance = JSON.parse(existing.provenance_json);
+        const sanitized = enforceStickyTaint(
+          existingProvenance,
+          existing.trusted_directive === 1,
+          existing.confidence,
+          sanitizedInput,
         );
-
-        if (
-          activeMatches.length > 0 &&
-          activeMatches[0].content === sanitized.content
-        ) {
-          const existing = activeMatches[0];
-          const byteDelta = byteSize - existing.byte_size;
-          if (byteDelta > 0) {
-            ensureCapacity(ownerId, 0, byteDelta, existing.id);
-          }
-          stmtUpdate.run(
-            sanitized.key,
-            sanitized.content,
-            provenanceJson,
-            tagsJson,
-            sanitized.confidence,
-            sanitized.pinned ? 1 : 0,
-            sanitized.trustedDirective ? 1 : 0,
-            sanitized.expiresAt,
-            byteSize,
-            now,
-            existing.id,
-            ownerId,
-          );
-          return rowToMemory(stmtGetAny.get(existing.id));
+        const provenanceJson = JSON.stringify(sanitized.provenance);
+        const tagsJson = JSON.stringify(sanitized.tags);
+        const byteSize = computeByteSize(
+          sanitized.key,
+          sanitized.content,
+          provenanceJson,
+          tagsJson,
+        );
+        const byteDelta = byteSize - existing.byte_size;
+        if (byteDelta > 0) {
+          ensureCapacity(ownerId, 0, byteDelta, existing.id);
         }
-
-        ensureCapacity(ownerId, 1, byteSize);
-
-        const newId = randomUUID();
-        stmtInsert.run(
-          newId,
-          ownerId,
-          sanitized.type,
+        stmtUpdate.run(
           sanitized.key,
           sanitized.content,
           provenanceJson,
@@ -429,16 +489,51 @@ export function createMemoryStore(
           sanitized.expiresAt,
           byteSize,
           now,
-          now,
+          existing.id,
+          ownerId,
         );
+        return rowToMemory(stmtGetAny.get(existing.id));
+      }
 
-        for (const old of activeMatches) {
-          stmtSupersede.run(newId, now, old.id, ownerId);
-        }
+      const provenanceJson = JSON.stringify(sanitizedInput.provenance);
+      const tagsJson = JSON.stringify(sanitizedInput.tags);
+      const byteSize = computeByteSize(
+        sanitizedInput.key,
+        sanitizedInput.content,
+        provenanceJson,
+        tagsJson,
+      );
 
-        return rowToMemory(stmtGetAny.get(newId));
-      });
-    },
+      ensureCapacity(ownerId, 1, byteSize);
+
+      const newId = randomUUID();
+      stmtInsert.run(
+        newId,
+        ownerId,
+        sanitizedInput.type,
+        sanitizedInput.key,
+        sanitizedInput.content,
+        provenanceJson,
+        tagsJson,
+        sanitizedInput.confidence,
+        sanitizedInput.pinned ? 1 : 0,
+        sanitizedInput.trustedDirective ? 1 : 0,
+        sanitizedInput.expiresAt,
+        byteSize,
+        now,
+        now,
+      );
+
+      for (const old of activeMatches) {
+        stmtSupersede.run(newId, now, old.id, ownerId);
+      }
+
+      return rowToMemory(stmtGetAny.get(newId));
+    });
+  }
+
+  return {
+    put,
 
     get(callerInstanceId, id) {
       const callerId = requireCallerId(callerInstanceId);
@@ -573,7 +668,7 @@ export function createMemoryStore(
       }
 
       const existing = rowToMemory(row);
-      const sanitized = sanitizeMemoryInput({
+      const sanitizedInput = sanitizeMemoryInput({
         companionInstanceId: row.owner_id,
         type: existing.type,
         key: patch.key !== undefined ? patch.key : existing.key,
@@ -595,6 +690,12 @@ export function createMemoryStore(
             ? patch.trustedDirective
             : existing.trustedDirective,
       });
+      const sanitized = enforceStickyTaint(
+        existing.provenance,
+        existing.trustedDirective,
+        existing.confidence,
+        sanitizedInput,
+      );
 
       const provenanceJson = JSON.stringify(sanitized.provenance);
       const tagsJson = JSON.stringify(sanitized.tags);
@@ -704,6 +805,31 @@ export function createMemoryStore(
       };
     },
 
+    markConsolidated(callerInstanceId, ids, timestamp = clock()) {
+      const callerId = requireCallerId(callerInstanceId);
+      if (!Array.isArray(ids) || ids.length === 0) {
+        return 0;
+      }
+      return runInTransaction(() => {
+        let updated = 0;
+        for (const id of ids) {
+          if (typeof id !== "string" || id.trim().length === 0) {
+            continue;
+          }
+          const row = stmtGetAny.get(id);
+          if (!row) {
+            continue;
+          }
+          if (row.owner_id !== callerId) {
+            throw new Error("ownership-denied");
+          }
+          const res = stmtMarkConsolidated.run(timestamp, id, callerId);
+          updated += Number(res.changes);
+        }
+        return updated;
+      });
+    },
+
     exportAll(callerInstanceId, { includeShared = false } = {}) {
       const callerId = requireCallerId(callerInstanceId);
       const rows = includeShared
@@ -731,7 +857,7 @@ export function createMemoryStore(
     saveRoutine(callerInstanceId, routine) {
       const callerId = requireCallerId(callerInstanceId);
       const normalized = validateRoutine(routine);
-      return this.put(callerId, {
+      return put(callerId, {
         type: "procedural",
         key: `routine:${normalized.appName.toLowerCase()}:${normalized.name.toLowerCase()}`,
         content: JSON.stringify(normalized),
