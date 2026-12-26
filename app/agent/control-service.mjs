@@ -51,7 +51,7 @@ export function createControlService({
             const res = await win32.typeText(action.text, {
               expectedTarget: req.expectedTarget,
               signal: ac.signal,
-              chunkDelayMs: req.chunkDelayMs ?? 4,
+              chunkDelayMs: req.chunkDelayMs ?? 10,
               onExecutionStopped: () => {
                 leaseSupervisor.confirmStopped(ctx.companionInstanceId, ctx.inputLeaseId);
               },
@@ -95,7 +95,7 @@ export function createControlService({
     return instanceModes.get(instanceId) ?? "guide";
   }
 
-  async function runAuthorizedType(instanceId, { text, expectedTarget, expectedContains = text, executionMode, signal, chunkDelayMs = 4 } = {}) {
+  async function runAuthorizedType(instanceId, { text, expectedTarget, expectedContains = text, executionMode, signal, chunkDelayMs = 10 } = {}) {
     if (emergencyFlag) return { ok: false, reason: "emergency-stopped" };
     if (!runtimeHost.isEnabled(instanceId, "computer-control")) {
       return { ok: false, reason: "capability-disabled" };

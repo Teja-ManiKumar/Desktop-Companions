@@ -228,7 +228,8 @@ export function createWin32InputAdapter({
   const heldButtons = new Set();
   let lastAgentCursor = null;
   let lastObservedInputTick = null;
-  let lastAgentInjectTick = null;
+  let lastAgentInjectStart = null;
+  let lastAgentInjectEnd = null;
 
   async function ensureBackend() {
     if (platform !== "win32") return null;
@@ -282,8 +283,9 @@ export function createWin32InputAdapter({
     if (typeof b.getLastInputTick === "function" && lastObservedInputTick !== null) {
       const tick = b.getLastInputTick();
       if (typeof tick === "number" && tick !== lastObservedInputTick) {
-        // Ignore input timestamps occurring inside Windows' ~15.6 ms SendInput timer quantum.
-        const nearAgent = lastAgentInjectTick !== null && tick >= lastAgentInjectTick && (tick - lastAgentInjectTick) <= 25;
+        // Ignore input timestamps occurring inside our own SendInput window (Windows ~15.6 ms quantum).
+        const nearAgent = lastAgentInjectStart !== null &&
+          tick >= lastAgentInjectStart && (tick - lastAgentInjectStart) <= 45;
         if (!nearAgent) return true;
       }
     }
@@ -294,7 +296,8 @@ export function createWin32InputAdapter({
     const release = await releaseAllInputs();
     lastAgentCursor = null;
     lastObservedInputTick = null;
-    lastAgentInjectTick = null;
+    lastAgentInjectStart = null;
+    lastAgentInjectEnd = null;
     if (release.complete && typeof onExecutionStopped === "function") {
       onExecutionStopped();
     }
@@ -361,27 +364,37 @@ export function createWin32InputAdapter({
         return { ...check, charsTyped: typed };
       }
       const code = text.charCodeAt(i);
-      const injectTick = typeof b.getCurrentTick === "function" ? b.getCurrentTick() : null;
-      const sent = b.sendInputs([
-        { kind: "unicode", code, up: false },
-        { kind: "unicode", code, up: true },
-      ]);
-      if (sent !== 2) {
+      const injectStart = typeof b.getCurrentTick === "function" ? b.getCurrentTick() : null;
+      if (injectStart !== null) {
+        lastAgentInjectStart = injectStart;
+        lastAgentInjectEnd = injectStart;
+      }
+      // Send keydown and keyup separately so Windows 11 XAML/RichEdit apps don't drop or repeat rapid Unicode pairs.
+      const sentDown = b.sendInputs([{ kind: "unicode", code, up: false }]);
+      if (sentDown !== 1) {
         return abortSafely("send-input-failed", onExecutionStopped, { charsTyped: typed });
       }
-      if (injectTick !== null) {
-        lastAgentInjectTick = injectTick;
+      if (chunkDelayMs > 0) {
+        await new Promise(r => setTimeout(r, Math.max(2, Math.floor(chunkDelayMs / 2))));
+      }
+      const sentUp = b.sendInputs([{ kind: "unicode", code, up: true }]);
+      if (sentUp !== 1) {
+        return abortSafely("send-input-failed", onExecutionStopped, { charsTyped: typed });
+      }
+      const injectEnd = typeof b.getCurrentTick === "function" ? b.getCurrentTick() : injectStart;
+      if (injectStart !== null && injectEnd !== null) {
+        lastAgentInjectEnd = injectEnd;
         if (typeof b.getLastInputTick === "function") {
           const postTick = b.getLastInputTick();
-          // Only advance baseline if input tick matches our own SendInput timer quantum.
-          if (typeof postTick === "number" && postTick >= injectTick && (postTick - injectTick) <= 25) {
+          // Only advance baseline if input tick stays within the 45 ms SendInput quantum.
+          if (typeof postTick === "number" && postTick >= injectStart && (postTick - injectStart) <= 45) {
             lastObservedInputTick = postTick;
           }
         }
       }
       typed += 1;
       if (chunkDelayMs > 0) {
-        await new Promise(r => setTimeout(r, chunkDelayMs));
+        await new Promise(r => setTimeout(r, Math.max(2, Math.ceil(chunkDelayMs / 2))));
       }
     }
     return { ok: true, charsTyped: typed };
