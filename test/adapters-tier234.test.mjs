@@ -94,7 +94,7 @@ test("cloud realtime adapter requires explicit BYOK credential, enforces limits,
 
 test("MEG adapter enforces Guide mode, never widens scope, and handles missing MEG gracefully", async () => {
   const missing = createMegAdapter({ detect: async () => ({ available: false }) });
-  assert.equal((await missing.delegate({ executionMode: "drive", task: "fix tests" })).reason, "meg-unavailable");
+  assert.equal((await missing.delegate({ executionMode: "drive", task: "fix tests", parentScope: { allowedApps: "*", allowedActions: "*" }, requestedScope: { allowedApps: "*", allowedActions: "*" } })).reason, "meg-unavailable");
 
   const received = [];
   const meg = createMegAdapter({
