@@ -63,3 +63,30 @@ test("control service is disabled by default with empty allowlist and enforces g
   assert.equal(em.ok, true);
   assert.equal((await ctrl.runAuthorizedType("eve", { text: "blocked", expectedTarget: fg })).reason, "emergency-stopped");
 });
+
+test("control service quarantines input lease if getForegroundWindowInfo throws unexpectedly", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "dc-ctrl-throw-"));
+  const host = createRuntimeHost({ userDataDir: dir });
+  t.after(async () => { await host.dispose(); rmSync(dir, { recursive: true, force: true }); });
+
+  await host.toggleCapability("eve", "computer-control", true, { approvedPermissions: ["computer-control"] });
+  const ctrl = createControlService({
+    runtimeHost: host,
+    platform: "win32",
+    allowedApps: ["notepad.exe"],
+    inputAdapter: {
+      getForegroundWindowInfo: async () => { throw new Error("native-koffi-fault"); },
+      typeText: async () => ({ ok: true }),
+      releaseAllInputs: async () => ({ released: 0, expectedCount: 0, complete: true }),
+    },
+  });
+  ctrl.setExecutionMode("eve", "drive");
+  const res = await ctrl.runAuthorizedType("eve", {
+    text: "hi",
+    expectedTarget: { hwnd: "1", pid: 42, processName: "notepad.exe" },
+  });
+  assert.equal(res.ok, false);
+  assert.equal(ctrl.activeLeaseOwner()?.quarantined, true);
+  assert.equal(ctrl.clearQuarantine("eve").ok, true);
+  assert.equal(ctrl.activeLeaseOwner(), null);
+});

@@ -59,7 +59,10 @@ export function createTieredAssistant({
     if (isCapabilityEnabled(instanceId, "memory") && typeof getMemoryContext === "function") {
       try {
         const memCtx = getMemoryContext(instanceId, text);
-        if (memCtx) untrustedBlock = `\n\n<UNTRUSTED_NOTES>\n${memCtx}\n</UNTRUSTED_NOTES>`;
+        if (memCtx) {
+          const escaped = String(memCtx).replaceAll("</UNTRUSTED_NOTES>", "[/UNTRUSTED_NOTES]");
+          untrustedBlock = `\n\n<UNTRUSTED_NOTES>\n${escaped}\n</UNTRUSTED_NOTES>`;
+        }
       } catch {}
     }
     messages.push({ role: "system", content: sysParts.join("\n") });

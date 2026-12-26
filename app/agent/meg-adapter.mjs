@@ -1,7 +1,6 @@
 function isSubset(requested, parent) {
   if (parent === "*") return true;
-  if (!Array.isArray(parent)) return true;
-  // Final review #1: fail closed when parent restricts scope and child omits/nulls it.
+  if (!Array.isArray(parent)) return false;
   if (!Array.isArray(requested)) return false;
   const allowed = new Set(parent.map(x => String(x).toLowerCase()));
   return requested.every(item => allowed.has(String(item).toLowerCase()));
@@ -44,8 +43,8 @@ export function createMegAdapter({
       return { ok: false, reason: "invalid-execution-mode" };
     }
     if (
-      !isSubset(requestedScope.allowedApps, parentScope.allowedApps) ||
-      !isSubset(requestedScope.allowedActions, parentScope.allowedActions)
+      !isSubset(requestedScope?.allowedApps, parentScope?.allowedApps) ||
+      !isSubset(requestedScope?.allowedActions, parentScope?.allowedActions)
     ) {
       return { ok: false, reason: "scope-escalation-blocked" };
     }

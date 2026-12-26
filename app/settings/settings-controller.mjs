@@ -15,7 +15,11 @@ function isValidPrefs(p) {
   if (p.voiceEngine !== undefined && !["sapi", "piper", "none"].includes(p.voiceEngine)) return false;
   if (p.quietHours !== undefined) {
     const q = p.quietHours;
-    if (!isPlainObj(q) || typeof q.enabled !== "boolean" || !Number.isInteger(q.start) || !Number.isInteger(q.end)) return false;
+    if (
+      !isPlainObj(q) || typeof q.enabled !== "boolean" ||
+      !Number.isInteger(q.start) || q.start < 0 || q.start > 23 ||
+      !Number.isInteger(q.end) || q.end < 0 || q.end > 23
+    ) return false;
   }
   return true;
 }
@@ -430,7 +434,11 @@ export function createSettingsController({
           return { ok: false, reason: "unknown-character" };
         }
         if (!memoryApi) return { ok: true, items: [], snapshot: getSnapshot(payload.instanceId) };
-        return { ok: true, items: memoryApi.list(payload.instanceId, payload.query ?? ""), snapshot: getSnapshot(payload.instanceId) };
+        try {
+          return { ok: true, items: memoryApi.list(payload.instanceId, payload.query ?? ""), snapshot: getSnapshot(payload.instanceId) };
+        } catch (err) {
+          return { ok: false, reason: err?.message ?? String(err), items: [], snapshot: getSnapshot(payload.instanceId) };
+        }
       }
 
       case "settings:memory-add": {

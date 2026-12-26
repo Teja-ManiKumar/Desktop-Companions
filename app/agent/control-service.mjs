@@ -133,17 +133,20 @@ export function createControlService({
       },
     };
 
-    const fg = await win32.getForegroundWindowInfo();
-    if (!fg) {
-      if (lease.leaseId) leaseSupervisor.confirmStopped(instanceId, lease.leaseId);
-      return { ok: false, reason: "no-foreground-window" };
-    }
-
-    // Bind external abort signal cleanly
+    let leaseSettled = !lease.leaseId;
     const onAbort = () => activeControllers.get(taskId)?.abort();
     signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
+      const fg = await win32.getForegroundWindowInfo();
+      if (!fg) {
+        if (lease.leaseId) {
+          leaseSupervisor.confirmStopped(instanceId, lease.leaseId);
+          leaseSettled = true;
+        }
+        return { ok: false, reason: "no-foreground-window" };
+      }
+
       const execRes = await router.execute(ctx, {
         action: { type: "type", text },
         windowInfo: {
@@ -167,12 +170,14 @@ export function createControlService({
           } else {
             leaseSupervisor.confirmStopped(instanceId, lease.leaseId);
           }
+          leaseSettled = true;
         }
         return execRes;
       }
 
       if (lease.leaseId) {
         leaseSupervisor.confirmStopped(instanceId, lease.leaseId);
+        leaseSettled = true;
       }
 
       // Semantic verification via UIA readback when configured
@@ -191,7 +196,16 @@ export function createControlService({
         executionMode: mode,
         backend: execRes.backend,
       };
+    } catch (err) {
+      if (!leaseSettled && lease.leaseId) {
+        coordinator.releaseInputLock(instanceId, lease.leaseId, { confirmedStopped: false });
+        leaseSettled = true;
+      }
+      return { ok: false, reason: err?.message ?? String(err) };
     } finally {
+      if (!leaseSettled && lease.leaseId) {
+        coordinator.releaseInputLock(instanceId, lease.leaseId, { confirmedStopped: false });
+      }
       signal?.removeEventListener("abort", onAbort);
     }
   }

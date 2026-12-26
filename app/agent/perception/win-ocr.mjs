@@ -65,7 +65,7 @@ export function createWindowsOcr({ platform = process.platform, runner = null } 
       const { stdout } = await execFileAsync(
         "powershell",
         ["-NoProfile", "-Command", OCR_SCRIPT],
-        { timeout: 10_000, windowsHide: true, env: { ...process.env, DC_OCR_PATH: imagePath } },
+        { timeout: 10_000, maxBuffer: 4 * 1024 * 1024, windowsHide: true, env: { ...process.env, DC_OCR_PATH: imagePath } },
       );
       const parsed = JSON.parse(stdout.trim());
       return { ok: true, untrusted: true, ...parsed };

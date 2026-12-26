@@ -112,8 +112,8 @@ test("MEG adapter enforces Guide mode, never widens scope, and handles missing M
   const escalated = await meg.delegate({
     executionMode: "drive",
     task: "edit",
-    parentScope: { allowedActions: ["speak"] },
-    requestedScope: { allowedActions: ["speak", "open_app"] },
+    parentScope: { allowedApps: ["code"], allowedActions: ["speak"] },
+    requestedScope: { allowedApps: ["code"], allowedActions: ["speak", "open_app"] },
   });
   assert.equal(escalated.ok, false);
   assert.equal(escalated.reason, "scope-escalation-blocked");
@@ -121,15 +121,17 @@ test("MEG adapter enforces Guide mode, never widens scope, and handles missing M
   const ok = await meg.delegate({
     executionMode: "drive",
     task: "run unit tests",
-    parentScope: { allowedActions: ["delegate_meg"] },
-    requestedScope: { allowedActions: ["delegate_meg"] },
+    parentScope: { allowedApps: "*", allowedActions: ["delegate_meg"] },
+    requestedScope: { allowedApps: ["repo"], allowedActions: ["delegate_meg"] },
   });
   assert.equal(ok.ok, true);
   assert.equal(received.length, 1);
 
-  // Final review #1: unknown mode rejected; omitted requestedScope when parent restricts MUST fail closed!
+  // Final review #1: omitted/null parentScope MUST fail closed!
+  assert.equal((await meg.delegate({ executionMode: "drive", task: "x", parentScope: { allowedApps: null }, requestedScope: { allowedApps: ["powershell.exe"], allowedActions: ["open_app"] } })).reason, "scope-escalation-blocked");
+  assert.equal((await meg.delegate({ executionMode: "drive", task: "x", requestedScope: { allowedApps: ["x"] } })).reason, "scope-escalation-blocked");
   assert.equal((await meg.delegate({ executionMode: "typo", task: "x" })).reason, "invalid-execution-mode");
-  assert.equal((await meg.delegate({ executionMode: "drive", task: "x", parentScope: { allowedApps: ["code"] }, requestedScope: {} })).reason, "scope-escalation-blocked");
+  assert.equal((await meg.delegate({ executionMode: "drive", task: "x", parentScope: { allowedApps: ["code"], allowedActions: ["read"] }, requestedScope: {} })).reason, "scope-escalation-blocked");
 
   // Final review #2: browser DOM blocks unallowlisted ops, case variants, and post-redirect unapproved origins
   const b2 = createBrowserDomBackend({
