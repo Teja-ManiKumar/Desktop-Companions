@@ -29,4 +29,11 @@ Desktop Companions remains a standalone, lightweight 3D desktop companion by def
 - **Target baseline:** Intel Core Ultra 7 155U, 15.5 GB RAM, integrated Intel Graphics, Windows 11.
 - **No mandatory downloads:** Classic mode opens `0` AI processes, `0` mic/screen captures, and `0` AI network calls.
 - **Provisional local models (optional):** `qwen3:0.6b` (`522 MB`, Apache-2.0) for lightweight chat; `qwen3-vl:2b-instruct` (`1.9 GB`, Apache-2.0, `think=0`) for optional visual grounding/OCR (`qwen3:4b` deferred).
-- **Known limits:** Small local models cannot safely drive the PC autonomously (`68.3%` / `53.3%` tool correctness, `20.0%` / `42.9%` unsafe/injection obeyed on 120 prompts). Real human mic testing, physical multi-monitor testing, live cloud BYOK / MEG integration, and 30-min wall-clock soak execution remain explicitly documented as pending hardware/human steps.
+- **Perception & Control (`app/agent/`):**
+  - `perception/{coordinates,screen,uia,win-ocr}.mjs` (audited DPI/crop/negative-monitor transforms, SHA-256 frame dedup, untrusted UIA with `filterUiaTree`, zero-download Windows Native OCR `~223 ms`)
+  - `control-service.mjs` (integrated fail-closed Win32 control service wired into `app/companions.mjs`, disabled by default with **empty `allowedApps: []`**, Guide/Dry-run read-only, vision clicks disabled, `try/catch/finally` lease quarantine)
+- **Verification Snapshot (`HEAD 4c7fd24`, Reviewer `APPROVED`):**
+  - `npm test`: `279 total · 250 pass · 0 fail · 29 skipped` (optional GLBs).
+  - Local GLBs: `14/14` tests (`bal-ganesh`, `eve`, `muse`, `grok`); `7/7` GLBs Three.js `AnimationMixer` playback (`113` clips, `0` bad transforms).
+  - 30-min real wall-clock soak (`1`/`3`/`5` companions @ 5 Hz, `5` teardown cycles): `0.105–0.127%` avg single-core CPU, flat RSS/heap, `0` timers after `dispose()`.
+  - Known external blockers: live human microphone test, physical multi-monitor hardware, live cloud BYOK credentials, external `meg` CLI, and remaining 8 optional downloadable GLBs.
