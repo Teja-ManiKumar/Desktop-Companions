@@ -19,6 +19,7 @@ import { createGoalStore } from "./agent/goals-store.mjs";
 import { createMemoryStore } from "./memory/store.mjs";
 import { createLocalLlmClient } from "./agent/local-llm.mjs";
 import { createTieredAssistant } from "./agent/tiered-assistant.mjs";
+import { createControlService } from "./agent/control-service.mjs";
 import os from "node:os";
 import { Notification } from "electron";
 
@@ -110,6 +111,7 @@ let goalsStore = null;
 let goalsTimer = null;
 let memoryStore = null;
 let tieredAssistant = null;
+let controlService = null;
 const EMERGENCY_SHORTCUT = "Ctrl+Alt+Shift+X";
 
 function ensureMemoryStore() {
@@ -706,6 +708,13 @@ async function start() {
   const settingsCharacters = Array.from(names)
     .filter(([id]) => installed.has(id))
     .map(([id, name]) => ({ id, name }));
+  // Hardened Win32 control service — disabled by default with EMPTY allowedApps!
+  controlService = createControlService({
+    runtimeHost,
+    platform: process.platform,
+    allowedApps: [],
+    hasUi: true,
+  });
   const localLlm = createLocalLlmClient({ defaultModel: "qwen3:0.6b", timeoutMs: 30_000 });
   tieredAssistant = createTieredAssistant({
     deterministicRunner: tier0Runner,
@@ -729,7 +738,13 @@ async function start() {
     getActiveCharacter: () => activeModel(),
     allowedSenders: id => Boolean(settingsWindow?.getAllowedSenderIds().has(id)),
     allowedOrigins: new Set(["file://"]),
-    onEmergencyStop: async () => { action = null; drag = null; setHit(false); tick(); },
+    onEmergencyStop: async () => {
+      action = null;
+      drag = null;
+      setHit(false);
+      await controlService?.emergencyStop?.();
+      tick();
+    },
     onTier0Command: (instanceId, text) => tier0Runner.run(instanceId, text),
     onChat: (instanceId, text) => tieredAssistant.respond(instanceId, text),
     memoryApi: {

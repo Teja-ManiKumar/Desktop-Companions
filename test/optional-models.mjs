@@ -13,6 +13,8 @@ export function resolveModelPath(id) {
     if (existsSync(candidate)) return candidate;
     const byId = path.join(externalRoot, id, path.basename(rel));
     if (existsSync(byId)) return byId;
+    const byPreview = path.join(externalRoot, "previews", id, path.basename(rel));
+    if (existsSync(byPreview)) return byPreview;
   }
   return null;
 }

@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { test } from "node:test";
+import { createRuntimeHost } from "../app/capabilities/runtime-host.mjs";
+import { createControlService } from "../app/agent/control-service.mjs";
+
+function makeFakeWin32({ fg, typed }) {
+  return {
+    getForegroundWindowInfo: async () => fg,
+    typeText: async (text, opts) => {
+      if (opts.signal?.aborted) return { ok: false, reason: "cancelled", releasedInputs: 0 };
+      if (opts.expectedTarget.hwnd !== fg.hwnd || opts.expectedTarget.pid !== fg.pid) {
+        return { ok: false, reason: "target-mismatch", releasedInputs: 0 };
+      }
+      typed.push(text);
+      return { ok: true, charsTyped: text.length };
+    },
+    releaseAllInputs: async () => ({ released: 1, expectedCount: 1, complete: true }),
+  };
+}
+
+test("control service is disabled by default with empty allowlist and enforces guide/dry-run read-only", async t => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), "dc-ctrl-"));
+  const host = createRuntimeHost({ userDataDir: dir });
+  t.after(async () => { await host.dispose(); rmSync(dir, { recursive: true, force: true }); });
+
+  const typed = [];
+  const fg = { hwnd: "100", pid: 42, processName: "notepad.exe", title: "test.txt - Notepad", elevated: false };
+  const ctrl = createControlService({
+    runtimeHost: host,
+    platform: "win32",
+    inputAdapter: makeFakeWin32({ fg, typed }),
+    readWindowText: async () => typed.join(""),
+  });
+
+  // Disabled by default, empty allowlist
+  assert.equal(ctrl.getStatus("eve").enabled, false);
+  assert.deepEqual(ctrl.getAllowedApps(), []);
+  assert.equal((await ctrl.runAuthorizedType("eve", { text: "hi", expectedTarget: fg })).reason, "capability-disabled");
+
+  // Enable capability but keep allowlist empty -> still blocked!
+  await host.toggleCapability("eve", "computer-control", true, { approvedPermissions: ["computer-control"] });
+  assert.equal((await ctrl.runAuthorizedType("eve", { text: "hi", expectedTarget: fg })).reason, "app-not-allowlisted");
+
+  // Explicitly allow notepad.exe, default mode is guide -> read-only!
+  ctrl.setAllowedApps(["notepad.exe"]);
+  assert.equal(ctrl.getExecutionMode("eve"), "guide");
+  assert.equal((await ctrl.runAuthorizedType("eve", { text: "hi", expectedTarget: fg })).reason, "guide-mode-read-only");
+  assert.equal(typed.length, 0);
+
+  // Drive mode -> authorized execution + semantic verification!
+  ctrl.setExecutionMode("eve", "drive");
+  const ok = await ctrl.runAuthorizedType("eve", { text: "HELLO_CTRL", expectedTarget: fg });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.semanticVerified, true);
+  assert.equal(ok.readback, "HELLO_CTRL");
+  assert.equal(ctrl.activeLeaseOwner(), null);
+
+  // Emergency stop blocks subsequent actions and releases held inputs
+  const em = await ctrl.emergencyStop();
+  assert.equal(em.ok, true);
+  assert.equal((await ctrl.runAuthorizedType("eve", { text: "blocked", expectedTarget: fg })).reason, "emergency-stopped");
+});
