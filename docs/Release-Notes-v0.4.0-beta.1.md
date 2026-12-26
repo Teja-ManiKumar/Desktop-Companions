@@ -22,10 +22,12 @@ Desktop Companions has evolved into an interactive 3D desktop companion platform
 - **Full rendered `Companions.exe` (`4` processes):** `447–459 MB` WS, `253–268 MB` Private, `~29.9%` 1-core CPU (3D WebGL overlay)
 
 ## Known Beta Limitations
+- **Platform scope:** CI builds and smoke-tests Classic startup on all 5 platforms (`Windows-x64`, `macOS-arm64`, `macOS-x64`, `Linux-x64`, `Linux-arm64`). **Win32 `SendInput`, Windows UI Automation, Windows Native OCR, and Windows SAPI TTS are Windows-only** and live-verified on Windows 11 `x64` only.
 - Human microphone testing (Indian English, Telugu, mixed commands, room noise) is still pending.
 - Physical multi-monitor hardware, live BYOK cloud credentials, external `MEG` CLI, and 8 optional downloadable GLBs remain unverified.
-- Windows package is unsigned (expect a SmartScreen prompt).
-- `piper-tts` (`1.4.2`) is `GPL-3.0-or-later` and is **not bundled**.
+- Windows package is unsigned (expect a SmartScreen prompt); macOS builds are ad-hoc signed and unnotarized.
+- Original code remains `UNLICENSED` (all rights reserved); `piper-tts` (`1.4.2`) is `GPL-3.0-or-later` and is **not bundled**.
+- Third-party character GLBs are **not bundled** in the release archive; `docs/media/eve-*` and `social-preview.png` depict EVE (Disney/Pixar *WALL·E*), whose underlying rights remain with the owner.
 
 ## Proposed PR Description (`feat/living-companion` → `main`)
 **Title:** `feat: Living Companion platform — optional AI, artificial life, native OCR, memory, goals & hardened Win32 control (v0.4.0-beta.1)`

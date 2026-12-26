@@ -7,7 +7,7 @@ import downloads from "../app/downloads.json" with { type: "json" };
 import { installedModel, installModel, downloadSize } from "../app/model-library.mjs";
 import { selectionFrom } from "../app/companion-motion.mjs";
 import { characters } from "../app/characters.mjs";
-import { withModels } from "./optional-models.mjs";
+import { withModels, resolveModelPath } from "./optional-models.mjs";
 import spiders from "../models/spider-man/manifest.json" with { type: "json" };
 
 function emptyCache(t) {
@@ -53,12 +53,12 @@ test("invalid, truncated and cancelled downloads cannot become installed models"
 
 withModels("eve")("choosing EVE fetches only her GLB and reuses the verified offline copy", async t => {
   const cache = emptyCache(t);
-  const bytes = readFileSync(new URL("../models/eve/eve.glb", import.meta.url));
+  const bytes = readFileSync(resolveModelPath("eve"));
   const calls = [];
   const request = async url => { calls.push(url); return new Response(bytes); };
   const file = await installModel("eve", cache, { request });
   assert.equal(await installModel("eve", cache, { request }), file);
-  assert.deepEqual(calls, ["https://github.com/Companions-coder/Desktop-Companions/releases/download/" +
+  assert.deepEqual(calls, ["https://github.com/Teja-ManiKumar/Desktop-Companions/releases/download/" +
     downloads.release + "/eve.glb"]);
   assert.deepEqual(readdirSync(path.join(cache, "models")), ["eve"]);
 });

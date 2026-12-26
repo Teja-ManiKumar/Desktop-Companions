@@ -66,10 +66,25 @@ Real captured H.264 footage: **[docs/media/eve-classic-vs-living.mp4](docs/media
 - **Artificial Life (No LLM)** — Utility-based behavior, bounded drives (curiosity, energy, focus, social drive), circadian sleep/wake cycles, habituation, hysteresis, and character-specific animations.
 - **Capability Manager & Settings UI** — Sandboxed 4-tab window (**Capabilities**, **Chat & Commands**, **Memory**, **Goals & Timers**) with 5-field IPC validation, explicit permission prompts, **Restore Classic**, and **Emergency Stop (`Ctrl+Alt+Shift+X`)**.
 - **Tiered Intelligence** — Tier 0 deterministic commands (`sleep`, `wake up`, `battery`, `ram`, `time`, `timer`, `reminder`) → Tier 1 optional local chat (`qwen3:0.6b`) → Tier 2 optional local VLM (`qwen3-vl:2b-instruct`) → optional Tier 3 BYOK cloud realtime & Tier 4 optional `MEG` adapters. **Never silently falls back to cloud.**
-- **Desktop Perception** — Accessibility-first **Windows UI Automation** (`~28 ms`), zero-download **Windows Native OCR** (`~223 ms`), SHA-256 frame-deduplicated screen capture (`~269 ms`), and audited coordinate transforms (DPI, crops, negative secondary-monitor origins).
-- **Permission-Gated Computer Control** — Hardened Win32 `SendInput` adapter (`koffi`) wired behind **Guide** (read-only), **Dry-run**, and **Drive** modes, fail-closed `TokenElevation` + `TokenIntegrityLevel` checks, full target binding, confirmed held-key/button release, **separate Unicode keydown/keyup events** (fixing Windows 11 Notepad drops), empty default allowlist, and trusted supervisor-only quarantine clearing.
+- **Desktop Perception *(Windows-only native APIs)*** — Accessibility-first **Windows UI Automation** (`~28 ms`), zero-download **Windows Native OCR** (`~223 ms`), SHA-256 frame-deduplicated screen capture (`~269 ms`), and audited coordinate transforms (DPI, crops, negative secondary-monitor origins).
+- **Permission-Gated Computer Control *(Windows-only)*** — Hardened Win32 `SendInput` adapter (`koffi`) wired behind **Guide** (read-only), **Dry-run**, and **Drive** modes, fail-closed `TokenElevation` + `TokenIntegrityLevel` checks, full target binding, confirmed held-key/button release, **separate Unicode keydown/keyup events** (fixing Windows 11 Notepad drops), empty default allowlist, and trusted supervisor-only quarantine clearing.
 - **Local-First Memory & Standalone Goals** — Instance-owned 8-type SQLite memory (sticky untrusted taint, JSON export, deletion propagation) completely decoupled from standalone operational timers/reminders (`goals.sqlite`).
-- **Voice Architecture** — Lazy warm voice worker adapter supporting `faster-whisper` (`tiny`/`base`, MIT) and zero-download Windows SAPI TTS fallback. *(GPL-3.0 `piper-tts` is never bundled.)*
+- **Voice Architecture** — Lazy warm voice worker adapter supporting `faster-whisper` (`tiny`/`base`, MIT) and zero-download **Windows SAPI TTS** fallback *(Windows-only)*. *(GPL-3.0 `piper-tts` is never bundled.)*
+
+---
+
+## Platform Support & Verification Matrix
+
+| Capability | Windows (`x64`) | macOS (`arm64` / `x64`) | Linux (`x64` / `arm64`, X11/XWayland) |
+| :--- | :---: | :---: | :---: |
+| **Classic 3D companions & Settings UI** | Built, smoke-tested & **live-verified** | CI built & smoke-tested only | CI built & smoke-tested only |
+| **Artificial Life, Memory & Standalone Goals** | Unit-tested & **live-verified** | Node/CI unit tests only | Node/CI unit tests only |
+| **Local AI (`Ollama`) & Tier 0 commands** | **Live-verified** (Windows 11) | Implemented, **not live-tested** | Implemented, **not live-tested** |
+| **Win32 `SendInput` Computer Control** | **Live-verified** (limited, opt-in) | **Not implemented** (Windows-only) | **Not implemented** (Windows-only) |
+| **Windows UI Automation & Native OCR** | **Live-benchmarked** | **Not implemented** (Windows-only) | **Not implemented** (Windows-only) |
+| **Windows SAPI TTS** | **Live-verified** (prerecorded) | **Not available** (Windows-only) | **Not available** (Windows-only) |
+
+*Passing CI builds on macOS and Linux confirm packaging and Classic startup (`smoke.mjs`) only — they do not verify Living Companion OS integrations on those platforms.*
 
 ---
 
@@ -116,7 +131,8 @@ npm run package:win
 
 ### System Requirements
 - **Tested on:** Windows 11, Intel Core Ultra 7 155U, 15.5 GB RAM, integrated Intel Graphics (no CUDA required).
-- **Classic / Artificial Life:** lightweight, cross-platform (`win32`, `darwin`, `linux` X11/XWayland).
+- **Classic / Artificial Life:** lightweight, cross-platform (`win32`, `darwin`, `linux` X11/XWayland). CI builds and smoke-tests Classic startup on all 5 targets; live Living Companion verification is Windows 11 `x64` only.
+- **Windows-only subsystems:** Win32 `SendInput`, UI Automation, Windows Native OCR, `TokenElevation` / `GetLastInputInfo`, and Windows SAPI TTS degrade cleanly on macOS/Linux.
 - **Optional Local AI:** `Ollama` with `qwen3:0.6b` (`522 MB`) and/or `qwen3-vl:2b-instruct` (`1.9 GB`).
 
 ---

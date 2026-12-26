@@ -1,12 +1,16 @@
 {
   "name": "companions",
   "productName": "Companions",
-  "version": "0.3.0",
+  "version": "0.4.0-beta.1",
   "private": true,
   "license": "UNLICENSED",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/Companions-coder/Desktop-Companions.git"
+    "url": "git+https://github.com/Teja-ManiKumar/Desktop-Companions.git"
+  },
+  "homepage": "https://teja-manikumar.github.io/Desktop-Companions/",
+  "bugs": {
+    "url": "https://github.com/Teja-ManiKumar/Desktop-Companions/issues"
   },
   "engines": {
     "node": ">=22.12.0"

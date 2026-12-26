@@ -58,11 +58,13 @@ ollama pull qwen3-vl:2b-instruct  # 1.9 GB — non-thinking optional vision/grou
 | Local VLM takes ~50 s on a new screenshot | Expected on CPU-only laptops (fixed `~1,087`-token CLIP grid). Prefer UIA and Windows Native OCR. |
 | High idle CPU while 3D companion renders | Expected (~29.9% of 1 core from Three.js WebGL overlay + 24 ms tick). Hide companion (`Alt+Shift+Space`) when on battery. |
 
-## 7. Known Beta Limitations
+## 7. Platform Verification & Known Beta Limitations
 
+- **macOS & Linux verification scope:** GitHub Actions builds and smoke-tests Classic startup on `macOS-arm64`, `macOS-x64`, `Linux-x64`, and `Linux-arm64`. **Win32 `SendInput`, Windows UI Automation, Windows Native OCR, `TokenElevation` / `GetLastInputInfo`, and Windows SAPI TTS are Windows-only** and are **not** available or verified on macOS or Linux.
 - **Live human microphone accuracy** (Indian English, Telugu, mixed Telugu+English, room noise, verbal barge-in) requires user testing.
 - **Subjective multi-day UX / annoyance** testing is ongoing.
 - **Physical multi-monitor negative coordinates** are unit-tested only (1 monitor attached during beta verification).
 - **Live BYOK Cloud Realtime (`openai-realtime` / `gemini-live`) & external `MEG` CLI** are contract-tested only (no live credentials / `meg` binary on beta machine).
 - **8 optional character GLBs** were not present locally for playback tests.
 - **Unsigned Windows binary** (SmartScreen warning expected during beta).
+- **Licensing & third-party media:** Original code remains `UNLICENSED` (all rights reserved) pending any future maintainer licensing decision. Downloadable third-party character GLBs are **not bundled** in the release archive; `docs/media/eve-*.png`, `eve-classic-vs-living.mp4`, and `social-preview.png` depict a third-party character (EVE, Disney/Pixar *WALL·E*) and remain subject to their owners' rights (see `LICENSE` and `NOTICE.md`).

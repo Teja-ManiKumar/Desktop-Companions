@@ -1,7 +1,8 @@
 # Benchmarks & Verification Evidence (`v0.4.0-beta.1`)
 
 **Hardware:** Windows 11 · `Intel Core Ultra 7 155U` (12C / 14T) · `15.49 GB RAM` · Integrated `Intel Graphics` (no CUDA) · `1` monitor (`125%` DPI, `1536×960` logical / `1920×1200` physical).  
-**Branch / Code HEAD:** `feat/living-companion` (`a3d728f`; reviewer `APPROVED` at `4c7fd24`, followed by `a3d728f` Windows 11 Notepad typing fix).
+**Branch / Code HEAD:** `feat/living-companion` (code verified through `a3d728f`; independent post-fix review `APPROVED` at `4c7fd24`, followed by `a3d728f` Windows 11 Notepad typing fix).  
+**Platform scope:** All live feature benchmarks below were executed on **Windows 11 `x64`**. macOS (`arm64`/`x64`) and Linux (`x64`/`arm64`) CI runs cover unit tests, packaging, and Classic startup smoke tests (`smoke.mjs`) only — Windows-only perception, SAPI TTS, and Win32 control adapters are not implemented or tested on macOS/Linux.
 
 > **Important Distinction:** Headless Artificial Life worker soak metrics (`~37 MB` RSS, `~0.11%` CPU) measure **only** the background life engine — **not** the full 3D WebGL Electron application (`447–459 MB` WS, `253–268 MB` Private, `~29.9%` 1-core CPU across 4 processes).
 
