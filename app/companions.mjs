@@ -644,9 +644,22 @@ async function start() {
   });
   readTaskbars = observeTaskbars(screen);
   foreground = observeForeground(screen);
+  let ollamaLocalModelReady = false;
+  const localLlm = createLocalLlmClient({ defaultModel: "qwen3:0.6b", timeoutMs: 30_000 });
+  async function refreshOllamaStatus() {
+    const res = await localLlm.listModels({ requestTimeoutMs: 1200 });
+    ollamaLocalModelReady = res.ok && res.models.some(m => m === "qwen3:0.6b" || m.startsWith("qwen3:0.6b"));
+    settingsWindow?.publish?.();
+  }
   runtimeHost = createRuntimeHost({
     userDataDir: app.getPath("userData"),
     platform: process.platform,
+    isPackInstalled: capId => (capId === "local-ai" ? ollamaLocalModelReady : null),
+    onRevokeControl: async () => {
+      if (!controlService) return { confirmedStopped: true };
+      const res = await controlService.emergencyStop();
+      return { confirmedStopped: Boolean(res?.ok && !res?.releaseFailed) };
+    },
     readIdleMs: () => pointerMovedAt > 0 ? Math.max(0, performance.now() - pointerMovedAt) : 0,
     readUserActive: () => pointerMovedAt > 0 && performance.now() - pointerMovedAt < 10_000,
     onClip: (instanceId, clip) => {
@@ -705,7 +718,7 @@ async function start() {
       return { metric, value: "check OS battery indicator" };
     },
   });
-  const settingsCharacters = Array.from(names)
+  const getSettingsCharacters = () => Array.from(names)
     .filter(([id]) => installed.has(id))
     .map(([id, name]) => ({ id, name }));
   // Hardened Win32 control service — disabled by default with EMPTY allowedApps!
@@ -715,7 +728,6 @@ async function start() {
     allowedApps: [],
     hasUi: true,
   });
-  const localLlm = createLocalLlmClient({ defaultModel: "qwen3:0.6b", timeoutMs: 30_000 });
   tieredAssistant = createTieredAssistant({
     deterministicRunner: tier0Runner,
     llmClient: localLlm,
@@ -732,12 +744,17 @@ async function start() {
       return hits.map(h => `- [${h.type}] ${h.key}: ${h.content}`).join("\n");
     },
   });
+  const memoryDbPath = path.join(app.getPath("userData"), "memory.sqlite");
+  const goalsDbPath = path.join(app.getPath("userData"), "goals.sqlite");
   settingsController = createSettingsController({
     runtimeHost,
-    characters: settingsCharacters,
+    platform: process.platform,
+    getCharacters: getSettingsCharacters,
     getActiveCharacter: () => activeModel(),
     allowedSenders: id => Boolean(settingsWindow?.getAllowedSenderIds().has(id)),
     allowedOrigins: new Set(["file://"]),
+    isExternallyQuarantined: id => Boolean(controlService?.isQuarantined?.(id)),
+    onClearEmergencyStop: () => controlService?.clearEmergencyStop?.(),
     onEmergencyStop: async () => {
       action = null;
       drag = null;
@@ -748,21 +765,31 @@ async function start() {
     onTier0Command: (instanceId, text) => tier0Runner.run(instanceId, text),
     onChat: (instanceId, text) => tieredAssistant.respond(instanceId, text),
     memoryApi: {
-      list: (id, query) => ensureMemoryStore().query(id, { text: query || undefined, includeShared: false, limit: 50 }),
+      list: (id, query) => (!memoryStore && !existsSync(memoryDbPath))
+        ? []
+        : ensureMemoryStore().query(id, { text: query || undefined, includeShared: false, limit: 50 }),
       add: (id, entry) => ensureMemoryStore().put(id, { companionInstanceId: id, ...entry, provenance: { source: "user" } }),
-      remove: (id, memId) => ensureMemoryStore().remove(id, memId),
-      exportAll: id => ensureMemoryStore().exportAll(id),
+      remove: (id, memId) => (!memoryStore && !existsSync(memoryDbPath)) ? false : ensureMemoryStore().remove(id, memId),
+      exportAll: id => (!memoryStore && !existsSync(memoryDbPath)) ? [] : ensureMemoryStore().exportAll(id),
     },
     goalsApi: {
-      list: id => ensureGoalsStore().list(id),
-      cancel: (id, goalId) => ensureGoalsStore().transition(id, goalId, "canceled"),
+      list: id => (!goalsStore && !existsSync(goalsDbPath)) ? [] : ensureGoalsStore().list(id),
+      cancel: (id, goalId) => (!goalsStore && !existsSync(goalsDbPath)) ? null : ensureGoalsStore().transition(id, goalId, "canceled"),
     },
   });
-  settingsWindow = createSettingsWindow({
+  const rawSettingsWindow = createSettingsWindow({
     icon: appIcon,
     controller: settingsController,
     getActiveCharacter: () => activeModel(),
   });
+  settingsWindow = {
+    ...rawSettingsWindow,
+    open(instanceId) {
+      rawSettingsWindow.open(instanceId);
+      // Probe local Ollama only on explicit Settings open — never on Classic startup!
+      void refreshOllamaStatus();
+    },
+  };
   win = new BrowserWindow({
     ...size, show: false, frame: false, transparent: true, skipTaskbar: true,
     ...(process.platform === "darwin" ? { type: "panel" } : {}),
@@ -775,6 +802,7 @@ async function start() {
   prepareOverlay(win);
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", event => event.preventDefault());
+  win.webContents.on("will-redirect", event => event.preventDefault());
   win.webContents.on("render-process-gone", () => {
     ready = false;
     actorReady = false;
@@ -851,7 +879,8 @@ async function start() {
     console.warn("Visibility shortcut unavailable. Use the Companions tray menu.");
   }
   if (!globalShortcut.register(EMERGENCY_SHORTCUT, () => {
-    void settingsController?.triggerEmergencyStop("hotkey");
+    void settingsController?.triggerEmergencyStop("hotkey")
+      .finally(() => settingsWindow?.publish());
     settingsWindow?.publish();
   })) {
     console.warn("Emergency stop shortcut unavailable. Use Capability settings.");
@@ -890,10 +919,13 @@ else {
     try { memoryStore?.close(); } catch {}
     foreground?.close?.();
     globalShortcut.unregisterAll();
-    if (runtimeHost && !quittingForCleanup) {
+    if ((runtimeHost || controlService) && !quittingForCleanup) {
       event.preventDefault();
       quittingForCleanup = true;
-      void runtimeHost.dispose().finally(() => app.quit());
+      void Promise.allSettled([
+        controlService?.emergencyStop?.(),
+        runtimeHost?.dispose?.(),
+      ]).finally(() => app.quit());
     }
   });
   void app.whenReady().then(start).catch(error => { console.error(error); app.quit(); });

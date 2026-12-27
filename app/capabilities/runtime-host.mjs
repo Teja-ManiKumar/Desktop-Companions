@@ -29,6 +29,8 @@ export function createRuntimeHost({
   onClip = () => {},
   onAction = () => {},
   onError = () => {},
+  onRevokeControl = async () => ({ confirmedStopped: true }),
+  isPackInstalled = null,
   readIdleMs = () => 0,
   readUserActive = () => false,
   readLocalHour = () => new Date(clock()).getHours(),
@@ -45,9 +47,46 @@ export function createRuntimeHost({
     registry: DEFAULT_REGISTRY,
     profiles,
     platform,
+    isPackInstalled,
     onUnloadOwnedModel: async () => {},
-    onRevokeControl: async () => ({ confirmedStopped: true }),
+    onRevokeControl: async (instanceId, info) => {
+      const res = await onRevokeControl(instanceId, info);
+      persistDesiredCapabilities(instanceId);
+      return res;
+    },
   });
+
+  function persistDesiredCapabilities(instanceId) {
+    try {
+      const existing = profiles.getInstance(instanceId);
+      const desiredCapabilities = CAPABILITY_IDS.filter(id => manager.isEnabled(instanceId, id));
+      profiles.setInstance(instanceId, {
+        ...existing,
+        desiredCapabilities,
+      });
+      profiles.save();
+    } catch (err) {
+      onError(instanceId, "profiles", err);
+    }
+  }
+
+  const originalRevokePermission = manager.revokePermission.bind(manager);
+  manager.revokePermission = async (instanceId, permission) => {
+    const res = await originalRevokePermission(instanceId, permission);
+    persistDesiredCapabilities(instanceId);
+    return res;
+  };
+
+  function getPersistedCapabilities(instanceId) {
+    return [...(profiles.getInstance(instanceId)?.desiredCapabilities ?? [])];
+  }
+
+  function getInstallStatus(capabilityId) {
+    const live = typeof isPackInstalled === "function" ? isPackInstalled(capabilityId) : null;
+    if (live === true) return "installed";
+    if (live === false) return "not-installed";
+    return DEFAULT_REGISTRY[capabilityId]?.installStatus ?? "not-installed";
+  }
 
   function stopTimer(rt) {
     if (rt?.timer) {
@@ -197,21 +236,42 @@ export function createRuntimeHost({
     };
   }
 
+  function factoryFor(instanceId, capabilityId, customFactory) {
+    return capabilityId === "artificial-life"
+      ? buildLifeFactory(instanceId)
+      : (customFactory ?? (async () => ({ stop() {} })));
+  }
+
   async function toggleCapability(instanceId, capabilityId, enabled, options = {}) {
     if (!CAPABILITY_IDS.includes(capabilityId)) {
       return { ok: false, reason: "unknown-capability" };
     }
+    let res;
     if (!enabled) {
-      return manager.disable(instanceId, capabilityId);
+      res = await manager.disable(instanceId, capabilityId);
+    } else {
+      res = await manager.enable(instanceId, capabilityId, {
+        approvedPermissions: options.approvedPermissions ?? [],
+        factory: factoryFor(instanceId, capabilityId, options.factory),
+        signal: options.signal,
+      });
     }
-    const factory = capabilityId === "artificial-life"
-      ? buildLifeFactory(instanceId)
-      : (options.factory ?? (async () => ({ stop() {} })));
-    return manager.enable(instanceId, capabilityId, {
-      approvedPermissions: options.approvedPermissions ?? [],
-      factory,
-      signal: options.signal,
+    if (res?.ok) persistDesiredCapabilities(instanceId);
+    return res;
+  }
+
+  async function applyPreset(instanceId, presetId, { approvedPermissions = [] } = {}) {
+    const factories = Object.fromEntries(
+      CAPABILITY_IDS.map(id => [id, factoryFor(instanceId, id)]),
+    );
+    const res = await manager.applyPreset(instanceId, presetId, {
+      approvedPermissions,
+      factories,
     });
+    if (res?.ok) {
+      try { profiles.save(); } catch (err) { onError(instanceId, "profiles", err); }
+    }
+    return res;
   }
 
   function setActiveCharacter(instanceId) {
@@ -288,6 +348,9 @@ export function createRuntimeHost({
     manager,
     isEnabled: (instanceId, capabilityId) => manager.isEnabled(instanceId, capabilityId),
     toggleCapability,
+    applyPreset,
+    getPersistedCapabilities,
+    getInstallStatus,
     setActiveCharacter,
     stepLife,
     getSavedLifeState,

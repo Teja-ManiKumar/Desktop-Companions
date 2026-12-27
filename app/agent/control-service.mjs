@@ -13,6 +13,10 @@ import { createExecutionRouter } from "./execution-router.mjs";
  * - Vision-grounded real OS clicks remain disabled until explicitly verified.
  * - Coordinator lease is paired with a private trusted supervisor token.
  */
+const BROWSER_PROCESSES = new Set([
+  "chrome.exe", "msedge.exe", "firefox.exe", "brave.exe", "opera.exe", "arc.exe", "vivaldi.exe",
+]);
+
 export function createControlService({
   runtimeHost,
   platform = process.platform,
@@ -31,12 +35,15 @@ export function createControlService({
   );
   const instanceModes = new Map(); // instanceId -> "dry-run" | "guide" | "drive"
   const activeControllers = new Map(); // taskId -> AbortController
+  const activePromises = new Set(); // active typeText promises awaited by emergencyStop
   let emergencyFlag = false;
 
   const safetySupervisor = createSupervisor({
     hasUi,
     getPermissionVersion: id => runtimeHost.manager.getPermissionVersion(id),
-    isQuarantined: id => runtimeHost.manager.isQuarantined(id),
+    isQuarantined: id =>
+      runtimeHost.manager.isQuarantined(id) ||
+      Boolean(leaseSupervisor.activeOwner()?.quarantined && leaseSupervisor.activeOwner()?.instanceId === id),
     now: clock,
   });
 
@@ -47,17 +54,19 @@ export function createControlService({
         if (action.type === "type") {
           const ac = new AbortController();
           activeControllers.set(ctx.taskId, ac);
+          const p = win32.typeText(action.text, {
+            expectedTarget: req.expectedTarget,
+            signal: ac.signal,
+            chunkDelayMs: req.chunkDelayMs ?? 10,
+            onExecutionStopped: () => {
+              leaseSupervisor.confirmStopped(ctx.companionInstanceId, ctx.inputLeaseId);
+            },
+          });
+          activePromises.add(p);
           try {
-            const res = await win32.typeText(action.text, {
-              expectedTarget: req.expectedTarget,
-              signal: ac.signal,
-              chunkDelayMs: req.chunkDelayMs ?? 10,
-              onExecutionStopped: () => {
-                leaseSupervisor.confirmStopped(ctx.companionInstanceId, ctx.inputLeaseId);
-              },
-            });
-            return res;
+            return await p;
           } finally {
+            activePromises.delete(p);
             activeControllers.delete(ctx.taskId);
           }
         }
@@ -95,7 +104,7 @@ export function createControlService({
     return instanceModes.get(instanceId) ?? "guide";
   }
 
-  async function runAuthorizedType(instanceId, { text, expectedTarget, expectedContains = text, executionMode, signal, chunkDelayMs = 10 } = {}) {
+  async function runAuthorizedType(instanceId, { text, expectedTarget, uiaTarget = null, expectedContains = text, executionMode, signal, chunkDelayMs = 10 } = {}) {
     if (emergencyFlag) return { ok: false, reason: "emergency-stopped" };
     if (!runtimeHost.isEnabled(instanceId, "computer-control")) {
       return { ok: false, reason: "capability-disabled" };
@@ -154,10 +163,11 @@ export function createControlService({
           processName: fg.processName,
           pid: fg.pid,
           hwnd: fg.hwnd,
-          elevated: fg.elevated,
+          isElevated: Boolean(fg.elevated),
+          isBrowser: BROWSER_PROCESSES.has(String(fg.processName ?? "").trim().toLowerCase()),
           isPrivate: false,
         },
-        uiaTarget: { controlType: "Document", name: "Text Editor", originVerified: true },
+        uiaTarget: uiaTarget ?? null,
         expectedTarget,
         availableBackends: ["win32"],
         chunkDelayMs,
@@ -215,13 +225,28 @@ export function createControlService({
     for (const ac of activeControllers.values()) {
       ac.abort();
     }
+    if (activePromises.size > 0) {
+      await Promise.race([
+        Promise.allSettled([...activePromises]),
+        new Promise(r => setTimeout(r, 250)),
+      ]);
+    }
     const release = await win32.releaseAllInputs();
     const owner = leaseSupervisor.activeOwner();
     if (owner) {
-      if (release.complete) leaseSupervisor.confirmStopped(owner.instanceId, owner.leaseId);
+      if (release.complete && activePromises.size === 0) leaseSupervisor.confirmStopped(owner.instanceId, owner.leaseId);
       else coordinator.releaseInputLock(owner.instanceId, owner.leaseId, { confirmedStopped: false });
     }
-    return { ok: release.complete, releasedInputs: release.released, releaseFailed: !release.complete };
+    return {
+      ok: release.complete && activePromises.size === 0,
+      releasedInputs: release.released,
+      releaseFailed: !release.complete || activePromises.size > 0,
+    };
+  }
+
+  function isQuarantined(instanceId) {
+    const owner = leaseSupervisor.activeOwner();
+    return Boolean(owner?.quarantined && owner.instanceId === instanceId);
   }
 
   function clearEmergencyStop() {
@@ -251,6 +276,7 @@ export function createControlService({
     getStatus,
     // Exposed strictly for trusted main-process revocation/recovery
     clearQuarantine: id => leaseSupervisor.clearQuarantine(id),
+    isQuarantined,
     activeLeaseOwner: () => coordinator.activeOwner(),
     win32,
     uia,

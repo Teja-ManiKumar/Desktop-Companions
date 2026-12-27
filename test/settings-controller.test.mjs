@@ -202,7 +202,7 @@ test("settings controller emergency stop halts active capabilities across all ch
 });
 
 test("settings controller revokes previously approved permissions on restore classic and emergency stop", async t => {
-  const host = createRuntimeHost({ userDataDir: makeTempDir(t) });
+  const host = createRuntimeHost({ userDataDir: makeTempDir(t), platform: "win32" });
   t.after(() => host.dispose());
   const ctrl = createSettingsController({
     runtimeHost: host,
@@ -221,6 +221,35 @@ test("settings controller revokes previously approved permissions on restore cla
   });
   assert.equal(enabled.ok, true);
 
+  // Switching to narrower preset ("living") MUST prune previously approved computer-control permission!
+  const narrowed = await ctrl.handleIpc({
+    senderId: 1,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:apply-preset",
+    payload: { instanceId: "eve", preset: "living" },
+  });
+  assert.equal(narrowed.ok, true);
+  const afterNarrow = await ctrl.handleIpc({
+    senderId: 1,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:toggle",
+    payload: { instanceId: "eve", capabilityId: "computer-control", enabled: true, approvedPermissions: [] },
+  });
+  assert.equal(afterNarrow.ok, false);
+  assert.deepEqual(afterNarrow.missingPermissions, ["computer-control"]);
+
+  // Re-enable with explicit approval, then Restore Classic revokes again
+  const enabled2 = await ctrl.handleIpc({
+    senderId: 1,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:toggle",
+    payload: { instanceId: "eve", capabilityId: "computer-control", enabled: true, approvedPermissions: ["computer-control"] },
+  });
+  assert.equal(enabled2.ok, true);
+
   await ctrl.restoreClassic("eve");
 
   // Re-enabling without fresh permission approval MUST fail closed!
@@ -233,6 +262,46 @@ test("settings controller revokes previously approved permissions on restore cla
   });
   assert.equal(reenable.ok, false);
   assert.deepEqual(reenable.missingPermissions, ["computer-control"]);
+});
+
+test("settings controller calls onClearEmergencyStop only on explicit successful re-enable and supports dynamic local-ai installStatus", async t => {
+  let cleared = 0;
+  let ollamaInstalled = true;
+  const host = createRuntimeHost({
+    userDataDir: makeTempDir(t),
+    platform: "win32",
+    isPackInstalled: capId => (capId === "local-ai" ? ollamaInstalled : null),
+  });
+  t.after(() => host.dispose());
+  const ctrl = createSettingsController({
+    runtimeHost: host,
+    characters: [{ id: "eve", name: "EVE" }],
+    getActiveCharacter: () => "eve",
+    allowedSenders: new Set([1]),
+    allowedOrigins: new Set(["file://"]),
+    onClearEmergencyStop: () => { cleared += 1; },
+  });
+
+  // Dynamic pack status reflects live Ollama availability
+  assert.equal(ctrl.getSnapshot("eve").capabilities.find(c => c.id === "local-ai").installStatus, "installed");
+  ollamaInstalled = false;
+  assert.equal(ctrl.getSnapshot("eve").capabilities.find(c => c.id === "local-ai").installStatus, "not-installed");
+  ollamaInstalled = true;
+
+  await ctrl.triggerEmergencyStop("test");
+  assert.equal(cleared, 0);
+
+  // Explicit user re-enable succeeds and clears emergency stop hook once
+  const re = await ctrl.handleIpc({
+    senderId: 1,
+    frameUrl: "file:///app/settings/index.html",
+    isMainFrame: true,
+    channel: "settings:toggle",
+    payload: { instanceId: "eve", capabilityId: "local-ai", enabled: true },
+  });
+  assert.equal(re.ok, true);
+  assert.equal(cleared, 1);
+  assert.equal(ctrl.getSnapshot("eve").emergencyStopped, false);
 });
 
 test("settings controller validates known character ids on IPC and rolls back transactional preset failures", async t => {

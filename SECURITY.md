@@ -18,4 +18,4 @@ Desktop Companions treats **models, webpages, accessibility trees, OCR text, scr
 
 Please report security issues privately through GitHub Security Advisories on the repository (`Teja-ManiKumar/Desktop-Companions`). Do **not** include personal credentials, API keys, or private screenshots in public issues.
 
-Supported security scope: latest `feat/living-companion` beta (`v0.4.0-beta.1`) and `main`.
+Supported security scope: latest `feat/living-companion` beta (`v0.4.0-beta.2`) and `main`.

@@ -30,6 +30,7 @@ export function createCapabilityManager({
   onUnloadOwnedModel = async () => {},
   onRevokeControl = async () => ({ confirmedStopped: true }),
   modelOwnership = () => "app-owned",
+  isPackInstalled = null,
 } = {}) {
   validateRegistryGraph(registry);
 
@@ -191,7 +192,10 @@ export function createCapabilityManager({
     }
 
     const unsupportedPlatform = !entry.platforms.includes(platform);
-    const notInstalled = entry.installStatus === "not-installed";
+    const liveInstalled = typeof isPackInstalled === "function" ? isPackInstalled(entry.id) : null;
+    const notInstalled = liveInstalled === null || liveInstalled === undefined
+      ? entry.installStatus === "not-installed"
+      : !liveInstalled;
     const quarantined = checkQuarantine && entry.id === "computer-control" && getMeta(instanceId).quarantined;
 
     const ok =

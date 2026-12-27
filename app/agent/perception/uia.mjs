@@ -44,7 +44,7 @@ $wins = Get-Process | Where-Object { $_.MainWindowHandle -ne 0 } | ForEach-Objec
 }
 $wins | ConvertTo-Json -Compress
 `;
-    const { stdout } = await execFileAsync("powershell", ["-NoProfile", "-Command", ps], { timeout: 5000 });
+    const { stdout } = await execFileAsync("powershell", ["-NoProfile", "-Command", ps], { timeout: 5000, maxBuffer: 4 * 1024 * 1024, windowsHide: true });
     const text = stdout.trim();
     if (!text) return [];
     const parsed = JSON.parse(text);

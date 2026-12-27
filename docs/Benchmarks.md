@@ -1,7 +1,7 @@
-# Benchmarks & Verification Evidence (`v0.4.0-beta.1`)
+# Benchmarks & Verification Evidence (`v0.4.0-beta.2`)
 
 **Hardware:** Windows 11 · `Intel Core Ultra 7 155U` (12C / 14T) · `15.49 GB RAM` · Integrated `Intel Graphics` (no CUDA) · `1` monitor (`125%` DPI, `1536×960` logical / `1920×1200` physical).  
-**Branch / Code HEAD:** `feat/living-companion` (code verified through `a3d728f`; independent post-fix review `APPROVED` at `4c7fd24`, followed by `a3d728f` Windows 11 Notepad typing fix).  
+**Branch / Code HEAD:** `feat/living-companion` (see [Verification-Report-v0.4.0-beta.2.md](Verification-Report-v0.4.0-beta.2.md) for full completion ledger and independent audit fixes).  
 **Platform scope:** All live feature benchmarks below were executed on **Windows 11 `x64`**. macOS (`arm64`/`x64`) and Linux (`x64`/`arm64`) CI runs cover unit tests, packaging, and Classic startup smoke tests (`smoke.mjs`) only — Windows-only perception, SAPI TTS, and Win32 control adapters are not implemented or tested on macOS/Linux.
 
 > **Important Distinction:** Headless Artificial Life worker soak metrics (`~37 MB` RSS, `~0.11%` CPU) measure **only** the background life engine — **not** the full 3D WebGL Electron application (`447–459 MB` WS, `253–268 MB` Private, `~29.9%` 1-core CPU across 4 processes).
@@ -10,8 +10,9 @@
 
 ## 1. Automated & Asset Verification
 
-- **`npm test` (asset-free CI):** **`279` total · `250` pass · `0` fail · `29` skipped** (optional GLBs never counted as passed).
-- **Local GLB test suite (`COMPANIONS_MODELS_DIR`):** `bal-ganesh`, `eve`, `muse`, `grok` → **`14/14` pass**.
+- **`npm test` (asset-free CI):** **`292` total · `263` pass · `0` fail · `29` skipped** (optional GLBs never counted as passed).
+- **Local GLB test suite (`COMPANIONS_MODELS_DIR`):** `bal-ganesh`, `eve`, `muse`, `grok`, `model-library` → **`18/18` pass**.
+- **Guardrails & property invariants:** `test/architecture-guardrails.test.mjs` (`8/8` rules) + `test/formal-invariants.test.mjs` (`1,200` randomized state-machine transitions, `0` violations).
 - **Real Three.js `AnimationMixer` playback (`7/7` local GLBs):** `bal-ganesh` (11 clips), `eve` (18), `dot` (15), `grok` (17), `muse` (17), `shinchan` (18), `snowman` (17) → **`113` clips · `339` time samples · `0` bad transforms · `0` missing spec clips**.
 
 ## 2. Full Rendered App vs. Headless Worker Measurements

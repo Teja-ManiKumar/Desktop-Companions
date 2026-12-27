@@ -131,7 +131,7 @@ export const DEFAULT_REGISTRY = Object.freeze({
       visual_grounding: { dependencies: ["screen-vision"], permissions: ["computer-control", "screen-capture"] },
       freeform_task: { anyOfDependencies: [["local-ai", "cloud-ai"]], permissions: ["computer-control"] },
     },
-    platforms: ALL_PLATFORMS,
+    platforms: Object.freeze(["win32"]),
     permissions: ["computer-control"],
     resourceClass: "light",
     installStatus: "builtin",

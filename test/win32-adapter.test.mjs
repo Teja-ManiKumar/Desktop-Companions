@@ -174,3 +174,41 @@ test("win32 security regressions: rejects partial expectedTarget, fails closed o
   assert.equal((await aCtrl.typeText("a".repeat(5000), { expectedTarget: { hwnd: 10, pid: 1234, processName: "notepad.exe" } })).reason, "text-too-long");
   assert.equal(fakeCtrl.sent.length, 0);
 });
+
+test("win32 regression: abort between Unicode keydown and keyup releases pending keyup, and 32-bit GetTickCount wrap stays accurate", async () => {
+  const sent = [];
+  const ac = new AbortController();
+  let tickNow = 0xfffffff0;
+  let lastInput = 0xfffffff0;
+  const adapter = createWin32InputAdapter({
+    platform: "win32",
+    backend: {
+      sendInputs(batch) {
+        sent.push(...batch);
+        // Simulate abort arriving right after Unicode keydown before keyup!
+        if (batch[0]?.kind === "unicode" && !batch[0].up) {
+          lastInput = 0x00000005; // wrapped past 32-bit boundary (~21 ms later)
+          tickNow = 0x00000005;
+          ac.abort();
+        }
+        return batch.length;
+      },
+      getCursorPos: () => ({ x: 100, y: 100 }),
+      setCursorPos: () => true,
+      getForegroundWindowInfo: () => ({ hwnd: 10, pid: 1234, processName: "notepad.exe", title: "test.txt", elevated: false }),
+      getLastInputTick: () => lastInput,
+      getCurrentTick: () => tickNow,
+    },
+  });
+
+  const res = await adapter.typeText("AB", {
+    expectedTarget: { hwnd: 10, pid: 1234, processName: "notepad.exe" },
+    signal: ac.signal,
+    chunkDelayMs: 10,
+  });
+  assert.equal(res.ok, false);
+  // Pending 'A' keydown (0x41) MUST have a matching keyup (up:true) emitted!
+  const downs = sent.filter(e => e.kind === "unicode" && !e.up).length;
+  const ups = sent.filter(e => e.kind === "unicode" && e.up).length;
+  assert.equal(downs, ups, `Unbalanced Unicode keydown/keyup: ${downs} downs vs ${ups} ups`);
+});

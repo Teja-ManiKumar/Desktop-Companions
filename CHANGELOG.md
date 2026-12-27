@@ -2,7 +2,26 @@
 
 All notable changes to Desktop Companions are documented in this file.
 
-## [v0.4.0-beta.1] — 2026-12-26 (Public Beta on `feat/living-companion`)
+## [v0.4.0-beta.2] — 2026-12-27 (Public Beta on `feat/living-companion` → `main`)
+
+Supersedes the earlier `v0.4.0-beta.1` draft/tag after a full independent security, architecture, and runtime-integration audit.
+
+### Fixed
+- **Safety supervisor input contract (`app/agent/control-service.mjs`)**: Fixed `elevated` → `isElevated` mismatch so `classifyRisk()` enforces `uipi-elevated-target`, added `isBrowser` detection, and removed hardcoded fake `uiaTarget: { originVerified: true }` (unverified targets now fail closed with `unverified-target`).
+- **Revocation, Emergency Stop & quarantine sync (`runtime-host.mjs`, `companions.mjs`, `settings-controller.mjs`)**: Wired `onRevokeControl` to `controlService.emergencyStop()` (no longer a stub), wired explicit `onClearEmergencyStop` on user re-enable, mirrored external quarantine into `getSnapshot()` and `safetySupervisor`, added `controlService.emergencyStop()` to `before-quit`, and republished Settings UI state after hotkey emergency stop completes.
+- **Win32 input abort & wraparound hardening (`win32.mjs`, `control-service.mjs`)**: Tracked pending Unicode keydowns for emergency release, awaited active `typeText()` promises inside `emergencyStop()` before confirming stop, and switched `GetTickCount()` window math to wrap-safe 32-bit unsigned subtraction.
+- **Persistence & single-source preset handling (`runtime-host.mjs`, `manager.mjs`, `settings-controller.mjs`)**: Persisted `desiredCapabilities` and permission revocations to `capability-profiles.json` (without silently auto-starting on boot), delegated `settings:apply-preset` to `manager.applyPreset()` (fixing leaked permissions on preset narrowing), added dynamic `getCharacters()` so downloaded library characters appear immediately, and added live `local-ai` Ollama pack detection on explicit Settings open (zero network calls on Classic startup).
+- **Platform honesty (`registry.mjs`, `settings-controller.mjs`)**: Restricted Windows-only `computer-control` to `platforms: ["win32"]` and made `voice-output` / `screen-vision` capability notes platform-aware.
+- **Classic-mode tab laziness (`companions.mjs`)**: Opening the **Memory** or **Goals & Timers** tabs no longer creates empty `memory.sqlite` / `goals.sqlite` files or starts `goalsTimer` when no data exists yet.
+- **Prompt-injection & Electron hardening (`tiered-assistant.mjs`, `uia.mjs`, `window.mjs`, `overlay.html`)**: Case-insensitive whitespace-tolerant `</UNTRUSTED_NOTES>` escaping, `windowsHide: true` + `maxBuffer` on UIA `listWindows()`, `will-redirect` blocking on all 3 windows, and `base-uri 'none'; form-action 'none'` in `overlay.html` CSP.
+- **Original IP-clean social preview & README hero**: Replaced EVE-depicting `social-preview.png` and README showcase with original astronaut branding and Capability Settings UI screenshots.
+
+### Added
+- **Deterministic architecture guardrails (`test/architecture-guardrails.test.mjs`)**: 8 static boundary tests enforcing decoupling, IPC/CSP/navigation guards, `control-service` contract, platform honesty, and regex escaping.
+- **Property-based invariant tests (`test/formal-invariants.test.mjs`)**: 1,200 deterministic randomized transitions verifying `createCapabilityManager` and `createCoordinatorPair` safety invariants.
+- **Consolidated verification report (`docs/Verification-Report-v0.4.0-beta.2.md`)** and release notes (`docs/Release-Notes-v0.4.0-beta.2.md`).
+
+## [v0.4.0-beta.1] — 2026-12-26 (Superseded Beta Draft)
 
 ### Added
 - **Capability Manager (`app/capabilities/`)**: Per-character independent toggles, operation-specific dependencies (no forced LLM for deterministic commands/timers), serialized lifecycle state machine, rollback-safe presets, and `dc-pack-v1` verified-bytes archive installer with TOCTOU snapshot and Windows trailing-dot/ADS/reserved-name defense.

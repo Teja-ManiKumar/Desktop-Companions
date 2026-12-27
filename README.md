@@ -12,8 +12,8 @@
 </p>
 
 <p align="center">
-  <a href="docs/Release-Notes-v0.4.0-beta.1.md">v0.4.0-beta.1 (Public Beta)</a> ·
-  <a href="docs/media/eve-classic-vs-living.mp4">Demo video</a> ·
+  <a href="docs/Release-Notes-v0.4.0-beta.2.md">v0.4.0-beta.2 (Public Beta)</a> ·
+  <a href="docs/Verification-Report-v0.4.0-beta.2.md">Verification Report</a> ·
   <a href="docs/Architecture.md">Architecture</a> ·
   <a href="docs/Benchmarks.md">Benchmarks</a> ·
   <a href="docs/Setup-and-Limitations.md">Setup &amp; Limits</a> ·
@@ -21,10 +21,10 @@
 </p>
 
 <p align="center">
-  <img src="docs/media/social-preview.png" alt="Desktop Companions social preview showing Classic default, Artificial Life, and Local-First AI" width="820" />
+  <img src="docs/media/social-preview.png" alt="Desktop Companions v0.4.0-beta.2 social preview showing Classic default, Artificial Life, and Local-First AI with the original Capability Settings UI" width="820" />
 </p>
 
-> **Public Beta (`v0.4.0-beta.1`):** Automated tests pass (`250` passed, `0` failed, `29` optional asset tests skipped) and the branch passed independent post-fix review (`APPROVED`). Desktop Companions is ready for beta testing, **not** yet declared production-ready. See [Known Limitations](#known-limitations) below.
+> **Public Beta (`v0.4.0-beta.2`):** Automated tests pass (`263` passed, `0` failed, `29` optional asset tests skipped), local GLB tests pass (`18/18`), static architecture guardrails & `1,200` randomized state-machine invariant checks pass, and all 8 Important findings from the independent security & integration audit are fixed with regression tests. Desktop Companions is a **public beta**, **not** yet declared production-ready. See [Known Limitations](#known-limitations) below.
 
 ---
 
@@ -45,18 +45,14 @@ Every capability is configured **independently per character** — you can run *
 
 ---
 
-## Screenshots & Demo Footage
+## Capability Settings UI Screenshots
 
 <p align="center">
   <img src="docs/media/settings-living.png" width="49%" alt="Capability Settings UI with per-character tabs, Chat, Memory, Goals, and Emergency Stop" />
   <img src="docs/media/settings-classic.png" width="49%" alt="Classic mode default showing 0 of 13 optional capabilities enabled" />
 </p>
 
-| Classic Idle | Artificial Life — Wave | Artificial Life — Standby Sleep |
-| :---: | :---: | :---: |
-| <img src="docs/media/eve-classic-idle.png" width="210" alt="EVE Classic idle pose" /> | <img src="docs/media/eve-living-wave.png" width="210" alt="EVE Artificial Life wave animation" /> | <img src="docs/media/eve-living-sleep.png" width="210" alt="EVE Artificial Life sleep pose" /> |
-
-Real captured H.264 footage: **[docs/media/eve-classic-vs-living.mp4](docs/media/eve-classic-vs-living.mp4)** (`92` frames, Classic idle → Artificial Life wave, look, walk, sleep, wake).
+*Screenshots show the original Desktop Companions Capability Settings UI (zero third-party character imagery). Downloadable fan-reference characters remain separate from the release archive — see [NOTICE.md](NOTICE.md).*
 
 ---
 
@@ -88,13 +84,15 @@ Real captured H.264 footage: **[docs/media/eve-classic-vs-living.mp4](docs/media
 
 ---
 
-## Verified Engineering Snapshot (`v0.4.0-beta.1`)
+## Verified Engineering Snapshot (`v0.4.0-beta.2`)
 
-Full reproducible data and methodology: **[docs/Benchmarks.md](docs/Benchmarks.md)**.
+Full reproducible data and completion ledger: **[docs/Benchmarks.md](docs/Benchmarks.md)** and **[docs/Verification-Report-v0.4.0-beta.2.md](docs/Verification-Report-v0.4.0-beta.2.md)**.
 
 | Metric | Measured Result | Scope |
 | :--- | :--- | :--- |
-| Automated tests (`npm test`) | **`279` total · `250` pass · `0` fail · `29` skipped** | Asset-free CI (`29` optional GLBs) |
+| Automated tests (`npm test`) | **`292` total · `263` pass · `0` fail · `29` skipped** | Asset-free CI (`29` optional GLBs) |
+| Formal & guardrail checks | **`1,200` randomized transitions · `8` boundary rules** | `formal-invariants` + `architecture-guardrails` |
+| Local GLB tests (`COMPANIONS_MODELS_DIR`) | **`18/18` pass** (`0` fail) | `bal-ganesh`, `eve`, `muse`, `grok`, `model-library` |
 | Local GLB playback | **`7/7` models · `113` clips · `339` samples · `0` errors** | Three.js `AnimationMixer` |
 | Native Windows OCR | **`223.4 ms`** (`0 MB` download) | `Windows.Media.Ocr.OcrEngine` |
 | Emergency stop (integrated) | **`1.92 ms`** (held `VK_SHIFT` released) | `control-service.mjs` |
@@ -107,10 +105,10 @@ Full reproducible data and methodology: **[docs/Benchmarks.md](docs/Benchmarks.m
 ## Quick Start
 
 ### Option A — Run the Windows Beta Package
-1. Download `Desktop-Companions-v0.4.0-beta.1-win32-x64.zip` from Releases and verify its checksum in `SHA256SUMS.txt`.
+1. Download `Desktop-Companions-v0.4.0-beta.2-Windows-x64.zip` from Releases and verify its checksum in `SHA256SUMS.txt`.
 2. Extract and run `Companions.exe`.
 3. Click the astronaut icon in the system tray → **Capability settings…**
-4. Try **Artificial Life** on EVE, or run `battery` / `timer 10 seconds` in **Chat & Commands**.
+4. Try **Artificial Life** on Bal Ganesh (ships built-in), or run `battery` / `timer 10 seconds` in **Chat & Commands**.
 
 ### Option B — Run from Source
 Requires **Node.js 22.12+** (CI builds on Node 24) and npm.
@@ -124,7 +122,7 @@ npm ci
 > **npm 11+ note:** If npm skips install scripts for `esbuild`, `koffi`, or `electron`, approve only those three packages explicitly (`npm install-scripts approve esbuild koffi electron`) or run each package's install script individually. Do **not** globally disable script protections.
 
 ```sh
-npm test          # 250 pass, 0 fail, 29 optional asset skips
+npm test          # 263 pass, 0 fail, 29 optional asset skips
 npm start         # build overlay and launch Electron app
 npm run package:win
 ```
@@ -145,7 +143,8 @@ npm run package:win
 | [docs/Setup-and-Limitations.md](docs/Setup-and-Limitations.md) | Getting started, optional AI/voice setup, character matrix, troubleshooting, beta limits |
 | [docs/Benchmarks.md](docs/Benchmarks.md) | Full measured tables, 120-prompt eval, 30-min soak logs, reconciled 27-item beta checklist |
 | [docs/Living-Companion.md](docs/Living-Companion.md) | Concise module map & implementation overview |
-| [docs/Release-Notes-v0.4.0-beta.1.md](docs/Release-Notes-v0.4.0-beta.1.md) | Public beta release notes & PR summary |
+| [docs/Release-Notes-v0.4.0-beta.2.md](docs/Release-Notes-v0.4.0-beta.2.md) | Public beta release notes |
+| [docs/Verification-Report-v0.4.0-beta.2.md](docs/Verification-Report-v0.4.0-beta.2.md) | Proof packet, completion ledger & audit fixes |
 | [SECURITY.md](SECURITY.md) | Threat model, permissions, privacy guarantees, vulnerability reporting |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
 | [NOTICE.md](NOTICE.md) | Character credits, third-party licenses & GPL-3.0 `piper-tts` notice |

@@ -226,6 +226,7 @@ export function createWin32InputAdapter({
   let resolvedBackend = backend;
   const heldKeys = new Set();
   const heldButtons = new Set();
+  const heldUnicode = new Set();
   let lastAgentCursor = null;
   let lastObservedInputTick = null;
   let lastAgentInjectStart = null;
@@ -255,6 +256,9 @@ export function createWin32InputAdapter({
     for (const btn of heldButtons) {
       releaseEvents.push({ kind: "mouse", code: btn, up: true });
     }
+    for (const code of heldUnicode) {
+      releaseEvents.push({ kind: "unicode", code, up: true });
+    }
     if (releaseEvents.length === 0) {
       return { released: 0, expectedCount: 0, complete: true };
     }
@@ -268,6 +272,7 @@ export function createWin32InputAdapter({
     if (released === releaseEvents.length) {
       heldKeys.clear();
       heldButtons.clear();
+      heldUnicode.clear();
       return { released, expectedCount: releaseEvents.length, complete: true };
     }
     return { released, expectedCount: releaseEvents.length, complete: false };
@@ -283,9 +288,9 @@ export function createWin32InputAdapter({
     if (typeof b.getLastInputTick === "function" && lastObservedInputTick !== null) {
       const tick = b.getLastInputTick();
       if (typeof tick === "number" && tick !== lastObservedInputTick) {
-        // Ignore input timestamps occurring inside our own SendInput window (Windows ~15.6 ms quantum).
+        // Ignore input timestamps occurring inside our own SendInput window (wrap-safe 32-bit GetTickCount).
         const nearAgent = lastAgentInjectStart !== null &&
-          tick >= lastAgentInjectStart && (tick - lastAgentInjectStart) <= 45;
+          ((tick - lastAgentInjectStart) >>> 0) <= 45;
         if (!nearAgent) return true;
       }
     }
@@ -374,6 +379,7 @@ export function createWin32InputAdapter({
       if (sentDown !== 1) {
         return abortSafely("send-input-failed", onExecutionStopped, { charsTyped: typed });
       }
+      heldUnicode.add(code);
       if (chunkDelayMs > 0) {
         await new Promise(r => setTimeout(r, Math.max(2, Math.floor(chunkDelayMs / 2))));
       }
@@ -381,13 +387,14 @@ export function createWin32InputAdapter({
       if (sentUp !== 1) {
         return abortSafely("send-input-failed", onExecutionStopped, { charsTyped: typed });
       }
+      heldUnicode.delete(code);
       const injectEnd = typeof b.getCurrentTick === "function" ? b.getCurrentTick() : injectStart;
       if (injectStart !== null && injectEnd !== null) {
         lastAgentInjectEnd = injectEnd;
         if (typeof b.getLastInputTick === "function") {
           const postTick = b.getLastInputTick();
-          // Only advance baseline if input tick stays within the 45 ms SendInput quantum.
-          if (typeof postTick === "number" && postTick >= injectStart && (postTick - injectStart) <= 45) {
+          // Only advance baseline if input tick stays within the 45 ms wrap-safe SendInput quantum.
+          if (typeof postTick === "number" && ((postTick - injectStart) >>> 0) <= 45) {
             lastObservedInputTick = postTick;
           }
         }

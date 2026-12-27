@@ -69,22 +69,30 @@ function inferPreset(enabledIds) {
 export function createSettingsController({
   runtimeHost,
   characters = [],
-  getActiveCharacter = () => characters[0]?.id ?? "bal-ganesh",
+  getCharacters = () => characters,
+  getActiveCharacter = () => getCharacters()[0]?.id ?? "bal-ganesh",
   allowedSenders = () => false,
   allowedOrigins = new Set(["file://"]),
   onEmergencyStop = async () => {},
+  onClearEmergencyStop = () => {},
+  isExternallyQuarantined = () => false,
   onTier0Command = null,
   onChat = null,
   memoryApi = null,
   goalsApi = null,
   getPrefs = () => ({ executionMode: "guide", quietHours: { enabled: false, start: 23, end: 7 } }),
   setPrefs = () => ({}),
+  platform = process.platform,
 } = {}) {
   let emergencyStopped = false;
   let lastNotice = null;
   let teardownStatus = "idle";
 
-  const charIds = new Set(characters.map(c => c.id));
+  const currentCharacters = () => getCharacters();
+  const hasKnownCharacter = id => {
+    const list = currentCharacters();
+    return list.length === 0 || list.some(c => c.id === id);
+  };
 
   const channels = {
     "settings:refresh": {
@@ -197,7 +205,8 @@ export function createSettingsController({
   const guard = createIpcGuard({ allowedSenders, allowedOrigins, channels });
 
   function getSnapshot(requestedId) {
-    const instanceId = requestedId && (charIds.size === 0 || charIds.has(requestedId))
+    const chars = currentCharacters();
+    const instanceId = requestedId && hasKnownCharacter(requestedId)
       ? requestedId
       : getActiveCharacter();
     const described = runtimeHost.describeCapabilities(instanceId);
@@ -208,33 +217,41 @@ export function createSettingsController({
     const capabilities = described.map(cap => {
       const reg = DEFAULT_REGISTRY[cap.id];
       const st = runtimeHost.manager.getState(instanceId, cap.id);
+      const installStatus = runtimeHost.getInstallStatus?.(cap.id) ?? reg.installStatus;
       const est = Object.hasOwn(ESTIMATED_DOWNLOAD_BYTES, cap.id) ? ESTIMATED_DOWNLOAD_BYTES[cap.id] : null;
       if (cap.enabled && est !== null) knownDownloadBytes += est;
-      if (est === null && (cap.enabled || reg.installStatus !== "builtin")) unknownDownloadCount += 1;
+      if (est === null && (cap.enabled || installStatus !== "builtin")) unknownDownloadCount += 1;
       const missingDependencies = reg.dependencies.filter(dep => !runtimeHost.isEnabled(instanceId, dep));
+      const optionalNote = cap.id === "voice-output"
+        ? (platform === "win32"
+            ? "SAPI built-in (0 MB); Piper en_US-lessac-low optional external (GPL-3.0, not bundled)"
+            : "Piper en_US-lessac-low optional external (GPL-3.0, not bundled); SAPI is Windows-only")
+        : cap.id === "screen-vision"
+          ? "Windows: UIA + Native OCR built-in; macOS/Linux: capture only"
+          : null;
       return {
         ...cap,
         dependencies: [...reg.dependencies],
         missingDependencies,
-        installStatus: reg.installStatus,
+        installStatus,
         lastError: st.lastError ?? null,
         permissionDescriptions: cap.permissions.map(p => ({ id: p, label: PERMISSION_LABELS[p] ?? p })),
         estimatedDownloadBytes: est,
-        optionalNote: cap.id === "voice-output" ? "SAPI built-in (0 MB); Piper en_US-lessac-low optional (+60.3 MB)" : null,
+        optionalNote,
       };
     });
 
     const mem = process.memoryUsage();
     return {
       instanceId,
-      characters: characters.map(c => ({ id: c.id, name: c.name })),
+      characters: chars.map(c => ({ id: c.id, name: c.name })),
       preset: inferPreset(enabledIds),
       activeCount: enabledIds.length,
       totalCount: capabilities.length,
       knownDownloadBytes,
       unknownDownloadCount,
       emergencyStopped,
-      quarantined: runtimeHost.manager.isQuarantined(instanceId),
+      quarantined: runtimeHost.manager.isQuarantined(instanceId) || Boolean(isExternallyQuarantined(instanceId)),
       teardownStatus,
       lastNotice,
       resources: {
@@ -284,7 +301,7 @@ export function createSettingsController({
     emergencyStopped = true;
     teardownStatus = "emergency-stopping";
     const errors = [];
-    const allIds = new Set([getActiveCharacter(), ...characters.map(c => c.id)]);
+    const allIds = new Set([getActiveCharacter(), ...currentCharacters().map(c => c.id)]);
     for (const id of allIds) {
       errors.push(...(await revokeAndDisableAllFor(id)));
     }
@@ -307,14 +324,14 @@ export function createSettingsController({
         return { ok: true, snapshot: getSnapshot(payload?.instanceId) };
 
       case "settings:select-character":
-        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+        if (!hasKnownCharacter(payload.instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
         return { ok: true, snapshot: getSnapshot(payload.instanceId) };
 
       case "settings:toggle": {
         const { instanceId, capabilityId, enabled, approvedPermissions = [] } = payload;
-        if (charIds.size > 0 && !charIds.has(instanceId)) {
+        if (!hasKnownCharacter(instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
         teardownStatus = enabled ? "starting" : "stopping";
@@ -335,6 +352,7 @@ export function createSettingsController({
         }
         if (enabled && emergencyStopped) {
           emergencyStopped = false;
+          try { onClearEmergencyStop(); } catch {}
         }
         lastNotice = {
           kind: "info",
@@ -345,24 +363,28 @@ export function createSettingsController({
 
       case "settings:apply-preset": {
         const { instanceId, preset, approvedPermissions = [] } = payload;
-        if (charIds.size > 0 && !charIds.has(instanceId)) {
+        if (!hasKnownCharacter(instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
         if (preset === "classic") {
           return restoreClassic(instanceId);
         }
-        // Check preset requirements with intra-preset dependencies treated as assumed enabled.
         const targets = PRESETS[preset];
         const assumed = new Set(targets);
         const missing = [];
         for (const capId of targets) {
-          const reg = DEFAULT_REGISTRY[capId];
-          const supported = reg.platforms.includes(process.platform);
-          const installed = reg.installStatus !== "not-installed";
-          const missingDeps = reg.dependencies.filter(dep => !assumed.has(dep) && !runtimeHost.isEnabled(instanceId, dep));
-          const missingPerms = reg.permissions.filter(p => !approvedPermissions.includes(p));
-          if (!supported || !installed || missingDeps.length > 0 || missingPerms.length > 0) {
-            missing.push({ capId, supported, installed, missingDeps, missingPerms });
+          const check = runtimeHost.manager.resolveEnable(instanceId, capId, approvedPermissions, {
+            assumedEnabled: assumed,
+          });
+          if (!check.ok) {
+            missing.push({
+              capId,
+              supported: !check.unsupportedPlatform,
+              installed: !check.notInstalled,
+              missingDeps: check.missingDependencies,
+              missingPerms: check.missingPermissions,
+              quarantined: Boolean(check.quarantined),
+            });
           }
         }
         if (missing.length > 0) {
@@ -372,32 +394,26 @@ export function createSettingsController({
           };
           return { ok: false, reason: "preset-requirements-unmet", missing, snapshot: getSnapshot(instanceId) };
         }
-        const newlyEnabled = [];
-        for (const capId of targets) {
-          if (!runtimeHost.isEnabled(instanceId, capId)) {
-            const res = await runtimeHost.toggleCapability(instanceId, capId, true, { approvedPermissions });
-            if (!res.ok) {
-              for (const prev of newlyEnabled.reverse()) {
-                try { await runtimeHost.toggleCapability(instanceId, prev, false); } catch {}
-              }
-              lastNotice = { kind: "error", message: `Preset "${preset}" rolled back after ${capId} failed.` };
-              return { ok: false, reason: "preset-enable-failed", failedCapability: capId, snapshot: getSnapshot(instanceId) };
-            }
-            newlyEnabled.push(capId);
-          }
+        const res = runtimeHost.applyPreset
+          ? await runtimeHost.applyPreset(instanceId, preset, { approvedPermissions })
+          : await runtimeHost.manager.applyPreset(instanceId, preset, { approvedPermissions });
+        if (!res.ok) {
+          lastNotice = {
+            kind: "error",
+            message: `Preset "${preset}" rolled back after ${res.failedCapability ?? "unknown"} failed.`,
+          };
+          return { ok: false, reason: "preset-enable-failed", failedCapability: res.failedCapability, snapshot: getSnapshot(instanceId) };
         }
-        emergencyStopped = false;
-        for (const capId of CAPABILITY_IDS) {
-          if (!targets.includes(capId) && runtimeHost.isEnabled(instanceId, capId)) {
-            await runtimeHost.toggleCapability(instanceId, capId, false);
-          }
+        if (emergencyStopped) {
+          emergencyStopped = false;
+          try { onClearEmergencyStop(); } catch {}
         }
         lastNotice = { kind: "info", message: `Applied "${preset}" preset to ${instanceId}.` };
         return { ok: true, snapshot: getSnapshot(instanceId) };
       }
 
       case "settings:restore-classic":
-        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+        if (!hasKnownCharacter(payload.instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
         return restoreClassic(payload.instanceId);
@@ -406,7 +422,7 @@ export function createSettingsController({
         return triggerEmergencyStop(payload?.reason ?? "user-button");
 
       case "settings:command": {
-        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+        if (!hasKnownCharacter(payload.instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
         const handler = onTier0Command ?? ((id, text) => runtimeHost.runDeterministicCommand(id, text));
@@ -421,7 +437,7 @@ export function createSettingsController({
       }
 
       case "settings:chat": {
-        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+        if (!hasKnownCharacter(payload.instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
         if (!onChat) return { ok: false, reason: "chat-unavailable", snapshot: getSnapshot(payload.instanceId) };
@@ -430,7 +446,7 @@ export function createSettingsController({
       }
 
       case "settings:memory-list": {
-        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+        if (!hasKnownCharacter(payload.instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
         if (!memoryApi) return { ok: true, items: [], snapshot: getSnapshot(payload.instanceId) };
@@ -442,7 +458,7 @@ export function createSettingsController({
       }
 
       case "settings:memory-add": {
-        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+        if (!hasKnownCharacter(payload.instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
         if (!runtimeHost.isEnabled(payload.instanceId, "memory")) {
@@ -458,7 +474,7 @@ export function createSettingsController({
       }
 
       case "settings:memory-delete": {
-        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+        if (!hasKnownCharacter(payload.instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
         if (!memoryApi) return { ok: false, reason: "memory-unavailable", snapshot: getSnapshot(payload.instanceId) };
@@ -471,7 +487,7 @@ export function createSettingsController({
       }
 
       case "settings:memory-export": {
-        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+        if (!hasKnownCharacter(payload.instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
         try {
@@ -483,7 +499,7 @@ export function createSettingsController({
       }
 
       case "settings:goals-list": {
-        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+        if (!hasKnownCharacter(payload.instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
         try {
@@ -494,7 +510,7 @@ export function createSettingsController({
       }
 
       case "settings:goals-cancel": {
-        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+        if (!hasKnownCharacter(payload.instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
         if (!goalsApi) return { ok: false, reason: "goals-unavailable", snapshot: getSnapshot(payload.instanceId) };
@@ -507,7 +523,7 @@ export function createSettingsController({
       }
 
       case "settings:set-preferences": {
-        if (charIds.size > 0 && !charIds.has(payload.instanceId)) {
+        if (!hasKnownCharacter(payload.instanceId)) {
           return { ok: false, reason: "unknown-character" };
         }
         const updated = setPrefs(payload.instanceId, payload.prefs);

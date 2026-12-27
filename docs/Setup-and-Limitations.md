@@ -3,10 +3,10 @@
 ## 1. Getting Started
 
 ### Windows Packaged Beta
-1. Extract `Desktop-Companions-v0.4.0-beta.1-win32-x64.zip`.
+1. Extract `Desktop-Companions-v0.4.0-beta.2-Windows-x64.zip`.
 2. Verify SHA-256 against `SHA256SUMS.txt`:
    ```powershell
-   Get-FileHash .\Desktop-Companions-v0.4.0-beta.1-win32-x64.zip -Algorithm SHA256
+   Get-FileHash .\Desktop-Companions-v0.4.0-beta.2-Windows-x64.zip -Algorithm SHA256
    ```
 3. Launch `Companions.exe`. Bal Ganesh appears in Classic mode with zero AI processes.
 4. Click the tray icon → **Capability settings…** to toggle optional capabilities per character.
@@ -67,4 +67,4 @@ ollama pull qwen3-vl:2b-instruct  # 1.9 GB — non-thinking optional vision/grou
 - **Live BYOK Cloud Realtime (`openai-realtime` / `gemini-live`) & external `MEG` CLI** are contract-tested only (no live credentials / `meg` binary on beta machine).
 - **8 optional character GLBs** were not present locally for playback tests.
 - **Unsigned Windows binary** (SmartScreen warning expected during beta).
-- **Licensing & third-party media:** Original code remains `UNLICENSED` (all rights reserved) pending any future maintainer licensing decision. Downloadable third-party character GLBs are **not bundled** in the release archive; `docs/media/eve-*.png`, `eve-classic-vs-living.mp4`, and `social-preview.png` depict a third-party character (EVE, Disney/Pixar *WALL·E*) and remain subject to their owners' rights (see `LICENSE` and `NOTICE.md`).
+- **Licensing & third-party media:** Original code remains `UNLICENSED` (all rights reserved) pending any future maintainer licensing decision. Downloadable third-party character GLBs are **not bundled** in the release archive; `docs/media/social-preview.png` and README screenshots use only original project branding and Capability Settings UI imagery. Historical `docs/media/eve-*` files remain unofficial fan references and are not used in the hero or release archives (see `LICENSE` and `NOTICE.md`).

@@ -23,14 +23,16 @@ function makeFakeWin32({ fg, typed }) {
 
 test("control service is disabled by default with empty allowlist and enforces guide/dry-run read-only", async t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "dc-ctrl-"));
-  const host = createRuntimeHost({ userDataDir: dir });
+  const host = createRuntimeHost({ userDataDir: dir, platform: "win32" });
   t.after(async () => { await host.dispose(); rmSync(dir, { recursive: true, force: true }); });
 
   const typed = [];
   const fg = { hwnd: "100", pid: 42, processName: "notepad.exe", title: "test.txt - Notepad", elevated: false };
+  const verifiedTarget = { controlType: "Document", name: "Text Editor", originVerified: true };
   const ctrl = createControlService({
     runtimeHost: host,
     platform: "win32",
+    hasUi: true,
     inputAdapter: makeFakeWin32({ fg, typed }),
     readWindowText: async () => typed.join(""),
   });
@@ -47,12 +49,33 @@ test("control service is disabled by default with empty allowlist and enforces g
   // Explicitly allow notepad.exe, default mode is guide -> read-only!
   ctrl.setAllowedApps(["notepad.exe"]);
   assert.equal(ctrl.getExecutionMode("eve"), "guide");
-  assert.equal((await ctrl.runAuthorizedType("eve", { text: "hi", expectedTarget: fg })).reason, "guide-mode-read-only");
+  assert.equal((await ctrl.runAuthorizedType("eve", { text: "hi", expectedTarget: fg, uiaTarget: verifiedTarget })).reason, "guide-mode-read-only");
   assert.equal(typed.length, 0);
 
-  // Drive mode -> authorized execution + semantic verification!
+  // Missing uiaTarget MUST NOT be spoofed as originVerified:true — fails closed (ask -> denied by router)!
   ctrl.setExecutionMode("eve", "drive");
-  const ok = await ctrl.runAuthorizedType("eve", { text: "HELLO_CTRL", expectedTarget: fg });
+  const unverified = await ctrl.runAuthorizedType("eve", { text: "BLOCKED", expectedTarget: fg });
+  assert.equal(unverified.ok, false);
+  assert.equal(unverified.reason, "unverified-target");
+  assert.equal(typed.length, 0);
+
+  // Elevated foreground window MUST be caught by supervisor.evaluate() via isElevated!
+  const elevFg = { ...fg, elevated: true };
+  const elevCtrl = createControlService({
+    runtimeHost: host,
+    platform: "win32",
+    hasUi: true,
+    allowedApps: ["notepad.exe"],
+    inputAdapter: makeFakeWin32({ fg: elevFg, typed }),
+  });
+  elevCtrl.setExecutionMode("eve", "drive");
+  const elevRes = await elevCtrl.runAuthorizedType("eve", { text: "BLOCKED", expectedTarget: elevFg, uiaTarget: verifiedTarget });
+  assert.equal(elevRes.ok, false);
+  assert.equal(elevRes.reason, "uipi-elevated-target");
+  assert.equal(typed.length, 0);
+
+  // Drive mode with explicit verified UIA target -> authorized execution + semantic verification!
+  const ok = await ctrl.runAuthorizedType("eve", { text: "HELLO_CTRL", expectedTarget: fg, uiaTarget: verifiedTarget });
   assert.equal(ok.ok, true);
   assert.equal(ok.semanticVerified, true);
   assert.equal(ok.readback, "HELLO_CTRL");
@@ -61,12 +84,12 @@ test("control service is disabled by default with empty allowlist and enforces g
   // Emergency stop blocks subsequent actions and releases held inputs
   const em = await ctrl.emergencyStop();
   assert.equal(em.ok, true);
-  assert.equal((await ctrl.runAuthorizedType("eve", { text: "blocked", expectedTarget: fg })).reason, "emergency-stopped");
+  assert.equal((await ctrl.runAuthorizedType("eve", { text: "blocked", expectedTarget: fg, uiaTarget: verifiedTarget })).reason, "emergency-stopped");
 });
 
 test("control service quarantines input lease if getForegroundWindowInfo throws unexpectedly", async t => {
   const dir = mkdtempSync(path.join(os.tmpdir(), "dc-ctrl-throw-"));
-  const host = createRuntimeHost({ userDataDir: dir });
+  const host = createRuntimeHost({ userDataDir: dir, platform: "win32" });
   t.after(async () => { await host.dispose(); rmSync(dir, { recursive: true, force: true }); });
 
   await host.toggleCapability("eve", "computer-control", true, { approvedPermissions: ["computer-control"] });

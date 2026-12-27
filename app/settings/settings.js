@@ -162,6 +162,7 @@ document.getElementById("perm-approve").addEventListener("click", async () => {
 document.getElementById("restore-classic").addEventListener("click", async () => {
   if (!state) return;
   const res = await window.companionSettings.restoreClassic(state.instanceId);
+  document.getElementById("chat-log").textContent = "";
   if (res?.snapshot) render(res.snapshot);
 });
 

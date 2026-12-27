@@ -74,5 +74,22 @@ export function createLocalLlmClient({
     }
   }
 
-  return { chat };
+  async function listModels({ requestTimeoutMs = 1500 } = {}) {
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), requestTimeoutMs);
+    if (typeof timer.unref === "function") timer.unref();
+    try {
+      const resp = await fetchFn(`${baseUrl}/api/tags`, { signal: ac.signal });
+      if (!resp.ok) return { ok: false, models: [], reason: `http-${resp.status}` };
+      const data = await resp.json();
+      const models = Array.isArray(data?.models) ? data.models.map(m => m.name).filter(Boolean) : [];
+      return { ok: true, models };
+    } catch (err) {
+      return { ok: false, models: [], reason: err?.message ?? String(err) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  return { chat, listModels };
 }

@@ -60,7 +60,7 @@ export function createTieredAssistant({
       try {
         const memCtx = getMemoryContext(instanceId, text);
         if (memCtx) {
-          const escaped = String(memCtx).replaceAll("</UNTRUSTED_NOTES>", "[/UNTRUSTED_NOTES]");
+          const escaped = String(memCtx).replace(/<\/\s*UNTRUSTED_NOTES\b[^>]*>/gi, "[/UNTRUSTED_NOTES]");
           untrustedBlock = `\n\n<UNTRUSTED_NOTES>\n${escaped}\n</UNTRUSTED_NOTES>`;
         }
       } catch {}

@@ -205,3 +205,34 @@ test("regression: resume after character switch resets lastTickAt, fullscreen ke
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("regression: runtime-host persists capability toggles and forwards onRevokeControl failure to quarantine", async () => {
+  const dir = makeTempDir();
+  try {
+    let revokeCalls = 0;
+    const host = createRuntimeHost({
+      userDataDir: dir,
+      platform: "win32",
+      tickIntervalMs: 60_000,
+      onRevokeControl: async () => {
+        revokeCalls += 1;
+        return { confirmedStopped: false };
+      },
+    });
+    await host.toggleCapability("eve", "artificial-life", true);
+    await host.toggleCapability("eve", "computer-control", true, { approvedPermissions: ["computer-control"] });
+    const rev = await host.manager.revokePermission("eve", "computer-control");
+    assert.equal(revokeCalls, 1);
+    assert.equal(rev.quarantined, true);
+    assert.equal(host.manager.isQuarantined("eve"), true);
+    await host.dispose();
+
+    // Verify desiredCapabilities persisted across restart without auto-starting
+    const host2 = createRuntimeHost({ userDataDir: dir, platform: "win32", tickIntervalMs: 60_000 });
+    assert.deepEqual(host2.getPersistedCapabilities("eve"), ["artificial-life"]);
+    assert.equal(host2.isEnabled("eve", "artificial-life"), false);
+    await host2.dispose();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
