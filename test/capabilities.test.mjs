@@ -113,7 +113,7 @@ test("classic default invokes zero factories and zero model loads", async () => 
 });
 
 test("operation-specific dependencies allow deterministic actions without LLM or vision", async () => {
-  const manager = createCapabilityManager();
+  const manager = createCapabilityManager({ platform: "win32" });
 
   const controlRes = await manager.enable("eve-1", "computer-control", {
     approvedPermissions: ["computer-control"],
@@ -218,7 +218,7 @@ test("rapid enable -> disable -> enable discards stale async factory and dispose
 test("applyPreset rolls back capabilities started before a factory failure", async () => {
   const stopped = [];
   const registry = makeInstalledRegistry();
-  const manager = createCapabilityManager({ registry });
+  const manager = createCapabilityManager({ registry, platform: "win32" });
 
   const res = await manager.applyPreset("eve-1", "living", {
     factories: {
@@ -281,6 +281,7 @@ test("shared owned model refcount unloads only at zero and never unloads externa
 test("permission revocation bumps version, stops dependents, and quarantines on unconfirmed control stop", async () => {
   const stopped = [];
   const manager = createCapabilityManager({
+    platform: "win32",
     onRevokeControl: async () => ({ confirmedStopped: false }),
   });
   assert.equal(manager.getPermissionVersion("eve-1"), 1);
@@ -586,6 +587,7 @@ test("queued enable cannot bypass revokePermission and does not leak permissions
   let firstDisposed = false;
   let secondCalled = false;
   const manager = createCapabilityManager({
+    platform: "win32",
     onRevokeControl: async () => ({ confirmedStopped: true }),
   });
 
@@ -656,7 +658,7 @@ test("suspend then disable unloads owned heavy model and concurrent disables unl
 test("applyPreset preserves existing capabilities and permissions on validation or factory failure", async () => {
   const stopped = [];
   const registry = makeInstalledRegistry();
-  const manager = createCapabilityManager({ registry });
+  const manager = createCapabilityManager({ registry, platform: "win32" });
 
   const initial = await manager.applyPreset("eve-1", "living", {
     factories: {
@@ -743,6 +745,7 @@ test("suspend and disable cascade recursively through depth >= 2 reverse depende
 
 test("onRevokeControl fails closed into quarantine on empty object or non-true confirmation", async () => {
   const manager = createCapabilityManager({
+    platform: "win32",
     onRevokeControl: async () => ({}),
   });
   await manager.enable("eve-1", "computer-control", {
