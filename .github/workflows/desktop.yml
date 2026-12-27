@@ -83,6 +83,10 @@ jobs:
           cp dist/Desktop-Companions-Starter.zip dist/release/
           cd dist/release
           sha256sum Desktop-Companions-* > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --verify-tag --draft --title "Desktop Companions $GITHUB_REF_NAME" Desktop-Companions-* SHA256SUMS.txt
+          args=("$GITHUB_REF_NAME" --verify-tag --draft --title "Desktop Companions $GITHUB_REF_NAME")
+          if [[ "$GITHUB_REF_NAME" == *-* ]]; then
+            args+=(--prerelease)
+          fi
+          gh release create "${args[@]}" Desktop-Companions-* SHA256SUMS.txt
         env:
           GH_TOKEN: ${{ github.token }}

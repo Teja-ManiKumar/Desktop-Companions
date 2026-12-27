@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { withModels } from "./optional-models.mjs";
+import { resolveModelPath, withModels } from "./optional-models.mjs";
 import { AnimationMixer } from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { characters } from "../app/characters.mjs";
@@ -21,8 +21,8 @@ test("the Christmas greeting is opt-in for Muse and Grok only", () => {
 });
 
 for (const id of ["muse", "grok"]) {
-  const path = new URL("../models/" + id + "/" + id + ".glb", import.meta.url);
   withModels(id)(id + " carries its own greeting and puts the props away afterwards", async () => {
+    const path = resolveModelPath(id);
     const bytes = Uint8Array.from(readFileSync(path));
     const { scene, animations } = await new GLTFLoader().parseAsync(bytes.buffer, "");
     const spec = characters.get(id).animations;

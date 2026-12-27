@@ -11,6 +11,17 @@ import { downloadSize, installedModel, installModel } from "./model-library.mjs"
 import { createDownloads } from "./library/downloads.mjs";
 import { createLibraryWindow } from "./library/window.mjs";
 import { characters } from "./characters.mjs";
+import { createRuntimeHost } from "./capabilities/runtime-host.mjs";
+import { createSettingsController } from "./settings/settings-controller.mjs";
+import { createSettingsWindow } from "./settings/window.mjs";
+import { createDeterministicRunner } from "./agent/deterministic-runner.mjs";
+import { createGoalStore } from "./agent/goals-store.mjs";
+import { createMemoryStore } from "./memory/store.mjs";
+import { createLocalLlmClient } from "./agent/local-llm.mjs";
+import { createTieredAssistant } from "./agent/tiered-assistant.mjs";
+import { createControlService } from "./agent/control-service.mjs";
+import os from "node:os";
+import { Notification } from "electron";
 
 prepareDesktop(app);
 const root = fileURLToPath(new URL("../", import.meta.url));
@@ -92,6 +103,45 @@ let returnSpot = null;
 let nextSwing = 0;
 let windowSeat = null;
 let seatSample = -Infinity;
+let runtimeHost = null;
+let settingsWindow = null;
+let settingsController = null;
+let tier0Runner = null;
+let goalsStore = null;
+let goalsTimer = null;
+let memoryStore = null;
+let tieredAssistant = null;
+let controlService = null;
+const EMERGENCY_SHORTCUT = "Ctrl+Alt+Shift+X";
+
+function ensureMemoryStore() {
+  if (!memoryStore) {
+    memoryStore = createMemoryStore(path.join(app.getPath("userData"), "memory.sqlite"));
+  }
+  return memoryStore;
+}
+
+function ensureGoalsStore() {
+  if (!goalsStore) {
+    goalsStore = createGoalStore(path.join(app.getPath("userData"), "goals.sqlite"));
+    for (const id of installed) {
+      try { goalsStore.resumeAfterRestart(id); } catch {}
+    }
+    goalsTimer = setInterval(() => {
+      for (const id of installed) {
+        try { tier0Runner?.tickDue(id); } catch {}
+      }
+    }, 1000);
+    if (typeof goalsTimer.unref === "function") goalsTimer.unref();
+  }
+  return goalsStore;
+}
+
+function showCompanionNotice(title, body) {
+  try {
+    if (Notification.isSupported()) new Notification({ title, body }).show();
+  } catch {}
+}
 
 function cancelWeb() {
   flight = returnSpot = windowSeat = null;
@@ -437,6 +487,7 @@ function useModel(id) {
   if (id !== activeModel() || !preferences.visible) {
     select(characters.has(id) ? { category: id } : { category: "spider-man", model: id });
   }
+  runtimeHost?.setActiveCharacter(activeModel());
   library.publish();
 }
 
@@ -533,6 +584,36 @@ function showMenu() {
       type: "radio", checked: percent === preferences.size, click: () => changeSize(percent),
     })) },
     { label: "Companion library…", click: library.open },
+    { label: "Capability settings…", click: () => settingsWindow?.open(activeModel()) },
+    ...(runtimeHost ? [{
+      label: "Capabilities (" + (names.get(activeModel()) ?? activeModel()) + ")",
+      submenu: [
+        {
+          label: "Classic Companion (default)",
+          type: "checkbox",
+          checked: !runtimeHost.describeCapabilities(activeModel()).some(c => c.enabled),
+          click: async () => {
+            const id = activeModel();
+            for (const c of runtimeHost.describeCapabilities(id)) {
+              if (c.enabled) await runtimeHost.toggleCapability(id, c.id, false);
+            }
+          },
+        },
+        { type: "separator" },
+        ...runtimeHost.describeCapabilities(activeModel()).map(cap => ({
+          label: (cap.id === "artificial-life" ? "Artificial Life (no LLM)" : cap.title)
+            + (cap.supported ? "" : " (unsupported OS)"),
+          type: "checkbox",
+          checked: cap.enabled,
+          enabled: cap.supported && cap.id === "artificial-life",
+          click: () => {
+            void runtimeHost.toggleCapability(activeModel(), cap.id, !cap.enabled)
+              .then(res => { if (res && !res.ok) console.warn("Capability toggle rejected:", cap.id, res); })
+              .catch(err => console.warn("Capability toggle error:", cap.id, err?.message ?? err));
+          },
+        })),
+      ],
+    }] : []),
     { label: "Choose companion", submenu: [
       ...(pending ? [{
         label: `Cancel download · ${names.get(pending.ids[0])} (${pending.percent}%)`,
@@ -563,6 +644,152 @@ async function start() {
   });
   readTaskbars = observeTaskbars(screen);
   foreground = observeForeground(screen);
+  let ollamaLocalModelReady = false;
+  const localLlm = createLocalLlmClient({ defaultModel: "qwen3:0.6b", timeoutMs: 30_000 });
+  async function refreshOllamaStatus() {
+    const res = await localLlm.listModels({ requestTimeoutMs: 1200 });
+    ollamaLocalModelReady = res.ok && res.models.some(m => m === "qwen3:0.6b" || m.startsWith("qwen3:0.6b-"));
+    try { settingsWindow?.publish?.(); } catch {}
+  }
+  runtimeHost = createRuntimeHost({
+    userDataDir: app.getPath("userData"),
+    platform: process.platform,
+    isPackInstalled: capId => (capId === "local-ai" ? ollamaLocalModelReady : null),
+    onRevokeControl: async () => {
+      if (!controlService) return { confirmedStopped: true };
+      const res = await controlService.emergencyStop();
+      return { confirmedStopped: Boolean(res?.ok && !res?.releaseFailed) };
+    },
+    readIdleMs: () => pointerMovedAt > 0 ? Math.max(0, performance.now() - pointerMovedAt) : 0,
+    readUserActive: () => pointerMovedAt > 0 && performance.now() - pointerMovedAt < 10_000,
+    onClip: (instanceId, clip) => {
+      if (instanceId !== activeModel() || !preferences.visible || !actorReady || drag || menuOpen || action) return false;
+      if (preferences.mode === "sit") return false;
+      const motion = (characters.get(preferences.category) ?? manifest).animations;
+      if (!clip || clip === "idle") return false;
+      // Route looping sleep through one-shot sleep_enter transition when available.
+      if (clip === "sleep" && Object.hasOwn(motion, "sleep_enter") && lastPhase !== "sleep" && lastPhase !== "sleep_enter") {
+        playAction("sleep_enter");
+        return true;
+      }
+      // Never pass looping clips to playAction() (they never emit actor:action-done and lock movement).
+      if (!Object.hasOwn(motion, clip) || motion[clip]?.loop === true) return false;
+      playAction(clip);
+      return true;
+    },
+    onError: (instanceId, capId, err) => {
+      console.warn(`Optional capability ${capId} (${instanceId}) error:`, err?.message ?? err);
+    },
+  });
+  runtimeHost.setActiveCharacter(activeModel());
+  // Only re-open persisted goals on startup if the user actually created goals previously (Classic stays zero-overhead).
+  if (existsSync(path.join(app.getPath("userData"), "goals.sqlite"))) {
+    ensureGoalsStore();
+  }
+  tier0Runner = createDeterministicRunner({
+    getGoalsStore: () => ensureGoalsStore(),
+    allowedApps: {},
+    authorize: async (instanceId, act) => {
+      if (act?.type === "open_app" && !runtimeHost.isEnabled(instanceId, "computer-control")) {
+        return { ok: false, reason: "capability-disabled" };
+      }
+      return { ok: true };
+    },
+    onCompanionAction: (instanceId, act) => {
+      if (instanceId !== activeModel()) return;
+      if (act.kind === "stop") { action = null; tick(); return; }
+      if (!preferences.visible || !actorReady || drag || menuOpen) return;
+      if (act.kind === "lifecycle") {
+        const motion = (characters.get(preferences.category) ?? manifest).animations;
+        if (act.state === "sleeping" && !action && preferences.mode !== "sit" && Object.hasOwn(motion, "sleep_enter")) playAction("sleep_enter");
+        else if (act.state === "waking" && Object.hasOwn(motion, "wake")) playAction("wake");
+        return;
+      }
+      if (act.kind === "placement") {
+        if (act.placement === "follow" || act.placement === "guard") select({ mode: act.placement });
+      }
+    },
+    onNotify: (instanceId, msg) => {
+      showCompanionNotice(names.get(instanceId) ?? "Companions", msg);
+    },
+    readSystemMetric: metric => {
+      if (metric === "time") return { metric, value: new Date().toLocaleTimeString() };
+      if (metric === "ram") return { metric, value: `${(os.freemem() / 1e9).toFixed(2)} GB free / ${(os.totalmem() / 1e9).toFixed(2)} GB` };
+      return { metric, value: "check OS battery indicator" };
+    },
+  });
+  const getSettingsCharacters = () => Array.from(names)
+    .filter(([id]) => installed.has(id))
+    .map(([id, name]) => ({ id, name }));
+  // Hardened Win32 control service — disabled by default with EMPTY allowedApps!
+  controlService = createControlService({
+    runtimeHost,
+    platform: process.platform,
+    allowedApps: [],
+    hasUi: true,
+  });
+  tieredAssistant = createTieredAssistant({
+    deterministicRunner: tier0Runner,
+    llmClient: localLlm,
+    isCapabilityEnabled: (id, cap) => runtimeHost.isEnabled(id, cap),
+    onEmbodiedState: (id, st) => {
+      if (id !== activeModel() || !preferences.visible || !actorReady || drag || menuOpen || action) return;
+      const motion = (characters.get(preferences.category) ?? manifest).animations;
+      if (st === "thinking" && Object.hasOwn(motion, "look") && motion.look?.loop !== true) playAction("look");
+      else if (st === "speaking" && Object.hasOwn(motion, "wave") && motion.wave?.loop !== true) playAction("wave");
+    },
+    getMemoryContext: (id, q) => {
+      if (!memoryStore) return "";
+      const hits = memoryStore.query(id, { text: q, includeShared: false, limit: 5 });
+      return hits.map(h => `- [${h.type}] ${h.key}: ${h.content}`).join("\n");
+    },
+  });
+  const memoryDbPath = path.join(app.getPath("userData"), "memory.sqlite");
+  const goalsDbPath = path.join(app.getPath("userData"), "goals.sqlite");
+  settingsController = createSettingsController({
+    runtimeHost,
+    platform: process.platform,
+    getCharacters: getSettingsCharacters,
+    getActiveCharacter: () => activeModel(),
+    allowedSenders: id => Boolean(settingsWindow?.getAllowedSenderIds().has(id)),
+    allowedOrigins: new Set(["file://"]),
+    isExternallyQuarantined: id => Boolean(controlService?.isQuarantined?.(id)),
+    onClearEmergencyStop: () => controlService?.clearEmergencyStop?.(),
+    onEmergencyStop: async () => {
+      action = null;
+      drag = null;
+      setHit(false);
+      await controlService?.emergencyStop?.();
+      tick();
+    },
+    onTier0Command: (instanceId, text) => tier0Runner.run(instanceId, text),
+    onChat: (instanceId, text) => tieredAssistant.respond(instanceId, text),
+    memoryApi: {
+      list: (id, query) => (!memoryStore && !existsSync(memoryDbPath))
+        ? []
+        : ensureMemoryStore().query(id, { text: query || undefined, includeShared: false, limit: 50 }),
+      add: (id, entry) => ensureMemoryStore().put(id, { companionInstanceId: id, ...entry, provenance: { source: "user" } }),
+      remove: (id, memId) => (!memoryStore && !existsSync(memoryDbPath)) ? false : ensureMemoryStore().remove(id, memId),
+      exportAll: id => (!memoryStore && !existsSync(memoryDbPath)) ? [] : ensureMemoryStore().exportAll(id),
+    },
+    goalsApi: {
+      list: id => (!goalsStore && !existsSync(goalsDbPath)) ? [] : ensureGoalsStore().list(id),
+      cancel: (id, goalId) => (!goalsStore && !existsSync(goalsDbPath)) ? null : ensureGoalsStore().transition(id, goalId, "canceled"),
+    },
+  });
+  const rawSettingsWindow = createSettingsWindow({
+    icon: appIcon,
+    controller: settingsController,
+    getActiveCharacter: () => activeModel(),
+  });
+  settingsWindow = {
+    ...rawSettingsWindow,
+    open(instanceId) {
+      rawSettingsWindow.open(instanceId);
+      // Probe local Ollama only on explicit Settings open — never on Classic startup!
+      void refreshOllamaStatus();
+    },
+  };
   win = new BrowserWindow({
     ...size, show: false, frame: false, transparent: true, skipTaskbar: true,
     ...(process.platform === "darwin" ? { type: "panel" } : {}),
@@ -575,6 +802,7 @@ async function start() {
   prepareOverlay(win);
   win.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
   win.webContents.on("will-navigate", event => event.preventDefault());
+  win.webContents.on("will-redirect", event => event.preventDefault());
   win.webContents.on("render-process-gone", () => {
     ready = false;
     actorReady = false;
@@ -650,6 +878,14 @@ async function start() {
   if (!globalShortcut.register(shortcut, toggle)) {
     console.warn("Visibility shortcut unavailable. Use the Companions tray menu.");
   }
+  if (!globalShortcut.register(EMERGENCY_SHORTCUT, () => {
+    void settingsController?.triggerEmergencyStop("hotkey")
+      .catch(err => console.warn("Emergency stop hotkey error:", err?.message ?? err))
+      .finally(() => { try { settingsWindow?.publish(); } catch {} });
+    settingsWindow?.publish();
+  })) {
+    console.warn("Emergency stop shortcut unavailable. Use Capability settings.");
+  }
   for (const event of ["display-added", "display-removed", "display-metrics-changed"]) {
     screen.on(event, () => { taskbarSample = -Infinity; tick(); });
   }
@@ -675,6 +911,23 @@ else {
   });
   app.on("activate", reopen);
   app.on("window-all-closed", () => {});
-  app.on("before-quit", () => { downloads?.cancel(); clearInterval(timer); foreground?.close?.(); globalShortcut.unregisterAll(); });
+  let quittingForCleanup = false;
+  app.on("before-quit", event => {
+    downloads?.cancel();
+    clearInterval(timer);
+    clearInterval(goalsTimer);
+    try { goalsStore?.close(); } catch {}
+    try { memoryStore?.close(); } catch {}
+    foreground?.close?.();
+    globalShortcut.unregisterAll();
+    if ((runtimeHost || controlService) && !quittingForCleanup) {
+      event.preventDefault();
+      quittingForCleanup = true;
+      void Promise.allSettled([
+        controlService?.emergencyStop?.(),
+        runtimeHost?.dispose?.(),
+      ]).finally(() => app.quit());
+    }
+  });
   void app.whenReady().then(start).catch(error => { console.error(error); app.quit(); });
 }

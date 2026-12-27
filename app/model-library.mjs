@@ -6,7 +6,7 @@ import downloads from "./downloads.json" with { type: "json" };
 
 // Only catalogued, already published assets can be requested. Neither the
 // renderer nor a saved preference can supply a path or an arbitrary URL.
-const base = "https://github.com/Companions-coder/Desktop-Companions/releases/download/";
+const base = "https://github.com/Teja-ManiKumar/Desktop-Companions/releases/download/";
 const catalog = new Map(Object.entries(downloads.models));
 
 export function downloadSize(id) {

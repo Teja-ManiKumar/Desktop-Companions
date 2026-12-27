@@ -23,7 +23,7 @@ These credits identify the works that inspired the models. They do not grant per
 
 The contributors built these desktop models and motions using visual references. Rights in the underlying characters and reference artwork remain separate from rights in the project’s own work. The [project notice](LICENSE) covers the original contributions. It does not authorize extracting character assets for other projects, selling merchandise, distributing copies or using anyone’s trademarks.
 
-For a credit correction or rights concern, contact the repository maintainers through [GitHub](https://github.com/Companions-coder/Desktop-Companions). Identify the file and the work concerned. Keep personal details and confidential documents out of public issues.
+For a credit correction or rights concern, contact the repository maintainers through [GitHub](https://github.com/Teja-ManiKumar/Desktop-Companions). Identify the file and the work concerned. Keep personal details and confidential documents out of public issues.
 
 ## Earlier Spider-Man models
 
@@ -39,5 +39,15 @@ These attributions preserve the terms recorded for the earlier models. They do n
 The application uses [Electron](https://github.com/electron/electron/blob/main/LICENSE), [Three.js](https://github.com/mrdoob/three.js/blob/dev/LICENSE) and [Koffi](https://koffi.dev/) under their MIT licenses. Koffi provides native bindings for Win32, Core Graphics and X11 window geometry. The renderer also uses GSAP, copyright 2008–2026 GreenSock, all rights reserved, under the [GSAP Standard License](https://gsap.com/standard-license/).
 
 Desktop packages include the Electron, Three.js and Koffi license texts and a GSAP license reference in `licenses/`. On macOS the app also includes a copy in `Contents/Resources/licenses/`. Keep the software notices and Electron’s Chromium credits with the application. Development and test dependencies retain their individual terms.
+
+## Optional Local AI and Voice Component Notices (Not Bundled)
+
+Optional local models and speech runtimes are **never bundled** in the Classic Desktop Companions package. If a user installs them separately:
+
+- **Qwen3 (`qwen3:0.6b`, `qwen3-vl:2b`, `qwen3-vl:2b-instruct`):** Apache License 2.0.
+- **`faster-whisper` (`1.2.1`), `ctranslate2` (`4.7.2`), `onnxruntime` (`1.20.1`):** MIT License.
+- **`huggingface-hub` (`1.16.1`):** Apache License 2.0.
+- **`piper-tts` (`1.4.2`):** **GPL-3.0-or-later.** Do **not** bundle `piper-tts` inside this `UNLICENSED` distribution without an explicit licensing decision; keep it as a separate user-installed external tool or use Windows SAPI.
+- **`sounddevice` (`0.5.5`):** Package metadata classifier is empty; verify the upstream repository `LICENSE` file before distributing.
 
 Windows is a trademark of Microsoft. Apple and macOS are trademarks of Apple Inc. Linux is a registered trademark of Linus Torvalds. Platform names describe compatibility. No endorsement is implied.

@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>Capability Settings</title>
+  <link rel="stylesheet" href="settings.css">
+  <script defer src="settings.js"></script>
+</head>
+<body>
+  <header>
+    <div class="heading">
+      <img src="../branding/icon.png" width="38" height="38" alt="">
+      <div>
+        <h1>Capabilities</h1>
+        <p class="subtitle">Classic mode is the default. Every capability is optional and per-character.</p>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button id="restore-classic" class="secondary">Restore Classic</button>
+      <button id="emergency-stop" class="danger" title="Shortcut: Ctrl+Alt+Shift+X">Emergency Stop</button>
+    </div>
+  </header>
+
+  <section class="toolbar">
+    <div id="char-tabs" class="tabs" role="tablist" aria-label="Choose character"></div>
+    <div class="presets" role="group" aria-label="Quick presets">
+      <button data-preset="classic">Classic</button>
+      <button data-preset="living">Living</button>
+      <button data-preset="voice-assistant">Voice</button>
+    </div>
+  </section>
+
+  <nav class="view-tabs" role="tablist" aria-label="Settings section">
+    <button data-view="capabilities" role="tab" aria-selected="true">Capabilities</button>
+    <button data-view="chat" role="tab" aria-selected="false">Chat &amp; Commands</button>
+    <button data-view="memory" role="tab" aria-selected="false">Memory</button>
+    <button data-view="goals" role="tab" aria-selected="false">Goals &amp; Timers</button>
+  </nav>
+
+  <section class="status-strip" aria-live="polite">
+    <span id="summary-enabled">Enabled: 0/13</span>
+    <span id="summary-download">Known downloads: 0 MB</span>
+    <span id="summary-resources">RSS: -- MB · Timers: 0</span>
+    <span id="summary-teardown">State: idle</span>
+  </section>
+
+  <p id="notice" role="status" hidden></p>
+
+  <section id="view-capabilities" class="panel">
+    <div class="command-bar">
+      <input id="tier0-input" type="text" maxlength="240" placeholder="Quick deterministic command (no LLM): e.g. sleep, wake up, battery, timer 2 minutes" />
+      <button id="tier0-run" class="secondary">Run</button>
+    </div>
+    <ul id="cap-list" aria-label="Optional capabilities"></ul>
+  </section>
+
+  <section id="view-chat" class="panel" hidden>
+    <p class="hint">Tier 0 commands run locally with zero LLM. Freeform chat uses local AI only when enabled (never silent cloud fallback).</p>
+    <div id="chat-log" class="log-box" aria-live="polite"></div>
+    <div class="command-bar">
+      <input id="chat-input" type="text" maxlength="2000" placeholder="Ask a question or run a command..." />
+      <button id="chat-send" class="primary">Send</button>
+    </div>
+  </section>
+
+  <section id="view-memory" class="panel" hidden>
+    <p class="hint">Memories are isolated per character. Disabling Memory stops new writes without deleting existing entries.</p>
+    <div class="inline-form">
+      <input id="mem-key" type="text" maxlength="120" placeholder="Key (e.g. project)" />
+      <input id="mem-content" type="text" maxlength="2000" placeholder="Content to remember" />
+      <button id="mem-add" class="secondary">Save</button>
+      <button id="mem-export" class="secondary">Export JSON</button>
+    </div>
+    <ul id="mem-list" class="simple-list" aria-label="Saved memories"></ul>
+  </section>
+
+  <section id="view-goals" class="panel" hidden>
+    <p class="hint">Timers and reminders run independently of optional AI memory.</p>
+    <ul id="goals-list" class="simple-list" aria-label="Operational goals"></ul>
+  </section>
+
+  <dialog id="perm-dialog">
+    <h2 id="perm-title">Approve permissions</h2>
+    <p id="perm-desc">This capability requests explicit permission before activation:</p>
+    <ul id="perm-list"></ul>
+    <div class="dialog-actions">
+      <button id="perm-cancel" class="secondary">Cancel</button>
+      <button id="perm-approve" class="primary">Approve &amp; Enable</button>
+    </div>
+  </dialog>
+</body>
+</html>

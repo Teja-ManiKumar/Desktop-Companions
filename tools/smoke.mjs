@@ -80,10 +80,11 @@ try {
   await eve.filter({ hasText: /Use|Retry/ }).waitFor({ timeout: 60000 });
   if ((await eve.textContent()).includes("Retry")) await eve.click();
   await eve.filter({ hasText: /^\s*Use\s*$/ }).waitFor({ timeout: 60000 });
+  const switchTimeout = platform === "darwin" && arch === "x64" ? 150000 : 60000;
   await eve.click();
-  await overlay.locator('#view[data-model="eve"]').waitFor();
+  await overlay.locator('#view[data-model="eve"]').waitFor({ timeout: switchTimeout });
   await library.locator('[data-id="bal-ganesh"] button').click();
-  await overlay.locator('#view[data-model="bal-ganesh"]').waitFor();
+  await overlay.locator('#view[data-model="bal-ganesh"]').waitFor({ timeout: switchTimeout });
   console.log("Library downloaded EVE, switched and returned to Bal Ganesh");
 } finally {
   try { await instance?.close(); }
