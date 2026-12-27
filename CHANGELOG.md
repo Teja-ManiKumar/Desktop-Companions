@@ -2,6 +2,13 @@
 
 All notable changes to Desktop Companions are documented in this file.
 
+## [v0.4.0-beta.3] — 2026-12-27 (Public Beta — `main`)
+
+Supersedes `v0.4.0-beta.2` (whose `draft` job failed on `npm run starter` due to `docs/media/eve-classic-vs-living.mp4`).
+
+### Fixed
+- Removed unreferenced third-party fan-reference media (`docs/media/eve-classic-idle.png`, `eve-classic-vs-living.mp4`, `eve-living-sleep.png`, `eve-living-wave.png`) from `main`, fixing `npm run starter` and ensuring starter/release bundles contain only original project imagery and `bal-ganesh.glb`.
+
 ## [v0.4.0-beta.2] — 2026-12-27 (Public Beta on `feat/living-companion` → `main`)
 
 Supersedes the earlier `v0.4.0-beta.1` draft/tag after a full independent security, architecture, and runtime-integration audit.

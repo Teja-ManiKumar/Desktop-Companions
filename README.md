@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="docs/Release-Notes-v0.4.0-beta.2.md">v0.4.0-beta.2 (Public Beta)</a> ·
+  <a href="docs/Release-Notes-v0.4.0-beta.3.md">v0.4.0-beta.3 (Public Beta)</a> ·
   <a href="docs/Verification-Report-v0.4.0-beta.2.md">Verification Report</a> ·
   <a href="docs/Architecture.md">Architecture</a> ·
   <a href="docs/Benchmarks.md">Benchmarks</a> ·
@@ -24,7 +24,7 @@
   <img src="docs/media/social-preview.png" alt="Desktop Companions v0.4.0-beta.2 social preview showing Classic default, Artificial Life, and Local-First AI with the original Capability Settings UI" width="820" />
 </p>
 
-> **Public Beta (`v0.4.0-beta.2`):** Automated tests pass (`263` passed, `0` failed, `29` optional asset tests skipped), local GLB tests pass (`18/18`), static architecture guardrails & `1,200` randomized state-machine invariant checks pass, and all 8 Important findings from the independent security & integration audit are fixed with regression tests. Desktop Companions is a **public beta**, **not** yet declared production-ready. See [Known Limitations](#known-limitations) below.
+> **Public Beta (`v0.4.0-beta.3`):** Automated tests pass (`263` passed, `0` failed, `29` optional asset tests skipped), local GLB tests pass (`18/18`), static architecture guardrails & `1,200` randomized state-machine invariant checks pass, and all 8 Important findings from the independent security & integration audit are fixed with regression tests. Desktop Companions is a **public beta**, **not** yet declared production-ready. See [Known Limitations](#known-limitations) below.
 
 ---
 
@@ -84,7 +84,7 @@ Every capability is configured **independently per character** — you can run *
 
 ---
 
-## Verified Engineering Snapshot (`v0.4.0-beta.2`)
+## Verified Engineering Snapshot (`v0.4.0-beta.3`)
 
 Full reproducible data and completion ledger: **[docs/Benchmarks.md](docs/Benchmarks.md)** and **[docs/Verification-Report-v0.4.0-beta.2.md](docs/Verification-Report-v0.4.0-beta.2.md)**.
 
@@ -105,7 +105,7 @@ Full reproducible data and completion ledger: **[docs/Benchmarks.md](docs/Benchm
 ## Quick Start
 
 ### Option A — Run the Windows Beta Package
-1. Download `Desktop-Companions-v0.4.0-beta.2-Windows-x64.zip` from Releases and verify its checksum in `SHA256SUMS.txt`.
+1. Download `Desktop-Companions-Windows-x64.zip` from Releases (`v0.4.0-beta.3`) and verify its checksum in `SHA256SUMS.txt`.
 2. Extract and run `Companions.exe`.
 3. Click the astronaut icon in the system tray → **Capability settings…**
 4. Try **Artificial Life** on Bal Ganesh (ships built-in), or run `battery` / `timer 10 seconds` in **Chat & Commands**.
@@ -143,7 +143,7 @@ npm run package:win
 | [docs/Setup-and-Limitations.md](docs/Setup-and-Limitations.md) | Getting started, optional AI/voice setup, character matrix, troubleshooting, beta limits |
 | [docs/Benchmarks.md](docs/Benchmarks.md) | Full measured tables, 120-prompt eval, 30-min soak logs, reconciled 27-item beta checklist |
 | [docs/Living-Companion.md](docs/Living-Companion.md) | Concise module map & implementation overview |
-| [docs/Release-Notes-v0.4.0-beta.2.md](docs/Release-Notes-v0.4.0-beta.2.md) | Public beta release notes |
+| [docs/Release-Notes-v0.4.0-beta.3.md](docs/Release-Notes-v0.4.0-beta.3.md) | Public beta release notes |
 | [docs/Verification-Report-v0.4.0-beta.2.md](docs/Verification-Report-v0.4.0-beta.2.md) | Proof packet, completion ledger & audit fixes |
 | [SECURITY.md](SECURITY.md) | Threat model, permissions, privacy guarantees, vulnerability reporting |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
