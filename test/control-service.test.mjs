@@ -74,6 +74,25 @@ test("control service is disabled by default with empty allowlist and enforces g
   assert.equal(elevRes.reason, "uipi-elevated-target");
   assert.equal(typed.length, 0);
 
+  // Browser target without originVerified MUST fail closed via isBrowser!
+  const browserFg = { hwnd: "200", pid: 99, processName: "chrome.exe", title: "Example", elevated: false };
+  const browserCtrl = createControlService({
+    runtimeHost: host,
+    platform: "win32",
+    hasUi: true,
+    allowedApps: ["chrome.exe"],
+    inputAdapter: makeFakeWin32({ fg: browserFg, typed }),
+  });
+  browserCtrl.setExecutionMode("eve", "drive");
+  const browserRes = await browserCtrl.runAuthorizedType("eve", {
+    text: "BLOCKED",
+    expectedTarget: browserFg,
+    uiaTarget: { controlType: "Edit", name: "Address bar", originVerified: false },
+  });
+  assert.equal(browserRes.ok, false);
+  assert.equal(browserRes.reason, "unverified-browser-origin");
+  assert.equal(typed.length, 0);
+
   // Drive mode with explicit verified UIA target -> authorized execution + semantic verification!
   const ok = await ctrl.runAuthorizedType("eve", { text: "HELLO_CTRL", expectedTarget: fg, uiaTarget: verifiedTarget });
   assert.equal(ok.ok, true);

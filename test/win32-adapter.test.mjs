@@ -175,40 +175,62 @@ test("win32 security regressions: rejects partial expectedTarget, fails closed o
   assert.equal(fakeCtrl.sent.length, 0);
 });
 
-test("win32 regression: abort between Unicode keydown and keyup releases pending keyup, and 32-bit GetTickCount wrap stays accurate", async () => {
-  const sent = [];
-  const ac = new AbortController();
-  let tickNow = 0xfffffff0;
-  let lastInput = 0xfffffff0;
-  const adapter = createWin32InputAdapter({
+test("win32 regression: releaseAllInputs during Unicode keydown/keyup sleep emits keyup, and 32-bit GetTickCount wrap stays accurate", async () => {
+  // (a) heldUnicode release mid-character during sleep
+  const midSent = [];
+  let releaseResult = null;
+  let midAdapter;
+  midAdapter = createWin32InputAdapter({
     platform: "win32",
     backend: {
       sendInputs(batch) {
-        sent.push(...batch);
-        // Simulate abort arriving right after Unicode keydown before keyup!
-        if (batch[0]?.kind === "unicode" && !batch[0].up) {
-          lastInput = 0x00000005; // wrapped past 32-bit boundary (~21 ms later)
-          tickNow = 0x00000005;
-          ac.abort();
+        midSent.push(...batch);
+        if (batch[0]?.kind === "unicode" && !batch[0].up && !releaseResult) {
+          setTimeout(() => {
+            void midAdapter.releaseAllInputs().then(r => { releaseResult = r; });
+          }, 1);
         }
         return batch.length;
       },
       getCursorPos: () => ({ x: 100, y: 100 }),
       setCursorPos: () => true,
       getForegroundWindowInfo: () => ({ hwnd: 10, pid: 1234, processName: "notepad.exe", title: "test.txt", elevated: false }),
-      getLastInputTick: () => lastInput,
-      getCurrentTick: () => tickNow,
+      getLastInputTick: () => 1000,
+      getCurrentTick: () => 1000,
     },
   });
-
-  const res = await adapter.typeText("AB", {
+  await midAdapter.typeText("A", {
     expectedTarget: { hwnd: 10, pid: 1234, processName: "notepad.exe" },
-    signal: ac.signal,
-    chunkDelayMs: 10,
+    chunkDelayMs: 40,
   });
-  assert.equal(res.ok, false);
-  // Pending 'A' keydown (0x41) MUST have a matching keyup (up:true) emitted!
-  const downs = sent.filter(e => e.kind === "unicode" && !e.up).length;
-  const ups = sent.filter(e => e.kind === "unicode" && e.up).length;
-  assert.equal(downs, ups, `Unbalanced Unicode keydown/keyup: ${downs} downs vs ${ups} ups`);
+  assert.ok(releaseResult, "Expected releaseAllInputs to run mid-character");
+  assert.equal(releaseResult.released, 1, "releaseAllInputs must emit keyup for in-flight Unicode keydown");
+  assert.equal(releaseResult.complete, true);
+
+  // (b) 32-bit GetTickCount() wraparound (0xfffffff0 -> 0x00000005 = 21 ms elapsed, NOT a physical override)
+  let wrapTick = 0xfffffff0;
+  let wrapLastInput = 0xfffffff0;
+  const wrapAdapter = createWin32InputAdapter({
+    platform: "win32",
+    backend: {
+      sendInputs(batch) {
+        if (batch[0]?.kind === "unicode" && !batch[0].up) {
+          wrapLastInput = 0x00000005;
+          wrapTick = 0x00000005;
+        }
+        return batch.length;
+      },
+      getCursorPos: () => ({ x: 100, y: 100 }),
+      setCursorPos: () => true,
+      getForegroundWindowInfo: () => ({ hwnd: 10, pid: 1234, processName: "notepad.exe", title: "test.txt", elevated: false }),
+      getLastInputTick: () => wrapLastInput,
+      getCurrentTick: () => wrapTick,
+    },
+  });
+  const wrapRes = await wrapAdapter.typeText("AB", {
+    expectedTarget: { hwnd: 10, pid: 1234, processName: "notepad.exe" },
+    chunkDelayMs: 0,
+  });
+  assert.equal(wrapRes.ok, true, `Expected wraparound typing to succeed, got: ${wrapRes.reason}`);
+  assert.equal(wrapRes.charsTyped, 2);
 });

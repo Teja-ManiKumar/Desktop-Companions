@@ -226,10 +226,15 @@ export function createControlService({
       ac.abort();
     }
     if (activePromises.size > 0) {
+      let capTimer;
       await Promise.race([
         Promise.allSettled([...activePromises]),
-        new Promise(r => setTimeout(r, 250)),
+        new Promise(r => {
+          capTimer = setTimeout(r, 250);
+          if (typeof capTimer.unref === "function") capTimer.unref();
+        }),
       ]);
+      clearTimeout(capTimer);
     }
     const release = await win32.releaseAllInputs();
     const owner = leaseSupervisor.activeOwner();

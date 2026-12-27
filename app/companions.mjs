@@ -648,8 +648,8 @@ async function start() {
   const localLlm = createLocalLlmClient({ defaultModel: "qwen3:0.6b", timeoutMs: 30_000 });
   async function refreshOllamaStatus() {
     const res = await localLlm.listModels({ requestTimeoutMs: 1200 });
-    ollamaLocalModelReady = res.ok && res.models.some(m => m === "qwen3:0.6b" || m.startsWith("qwen3:0.6b"));
-    settingsWindow?.publish?.();
+    ollamaLocalModelReady = res.ok && res.models.some(m => m === "qwen3:0.6b" || m.startsWith("qwen3:0.6b-"));
+    try { settingsWindow?.publish?.(); } catch {}
   }
   runtimeHost = createRuntimeHost({
     userDataDir: app.getPath("userData"),
@@ -880,7 +880,8 @@ async function start() {
   }
   if (!globalShortcut.register(EMERGENCY_SHORTCUT, () => {
     void settingsController?.triggerEmergencyStop("hotkey")
-      .finally(() => settingsWindow?.publish());
+      .catch(err => console.warn("Emergency stop hotkey error:", err?.message ?? err))
+      .finally(() => { try { settingsWindow?.publish(); } catch {} });
     settingsWindow?.publish();
   })) {
     console.warn("Emergency stop shortcut unavailable. Use Capability settings.");
